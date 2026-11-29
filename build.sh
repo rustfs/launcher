@@ -54,19 +54,14 @@ download_binary() {
         echo "Extracting $filename..."
         unzip -o -q "$TEMP_DIR/$filename.zip" -d "$TEMP_DIR/$filename"
         
-        # The extracted binary is named 'rustfs' or 'rustfs.exe'
-        local extracted_binary=""
-        if [ -f "$TEMP_DIR/$filename/rustfs.exe" ]; then
-            extracted_binary="rustfs.exe"
-        elif [ -f "$TEMP_DIR/$filename/rustfs" ]; then
-            extracted_binary="rustfs"
-        else
+        local extracted_path=""
+        if ! extracted_path="$(bash scripts/find-extracted-rustfs.sh "$TEMP_DIR/$filename")"; then
             echo "✗ Error: Binary not found in extracted files"
-            ls -la "$TEMP_DIR/$filename/"
+            find "$TEMP_DIR/$filename" -maxdepth 3 -ls
             exit 1
         fi
-        
-        cp "$TEMP_DIR/$filename/$extracted_binary" "$BINARIES_DIR/$target_name"
+
+        cp "$extracted_path" "$BINARIES_DIR/$target_name"
         chmod +x "$BINARIES_DIR/$target_name"
         echo "✓ $target_name downloaded and extracted successfully"
     else
