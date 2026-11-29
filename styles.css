@@ -811,6 +811,17 @@ input:disabled {
   letter-spacing: -0.01em;
 }
 
+/* CJK can break between characters, so the notes column would otherwise
+   shrink this 40px outline button until the label wraps. */
+.update-available > div {
+  min-width: 0;
+}
+
+.update-available .button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .update-progress {
   height: 4px;
   margin-top: 8px;

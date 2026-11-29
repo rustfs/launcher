@@ -1600,4 +1600,58 @@ mod tests {
         );
         assert!(css.contains(".settings-section"));
     }
+
+    #[test]
+    fn settings_update_button_label_stays_on_one_line() {
+        let css = include_str!("../styles.css");
+        let app = include_str!("app.rs");
+
+        let column_start = css
+            .find(".update-available > div {")
+            .expect("update copy column");
+        let column_end = css[column_start..]
+            .find('}')
+            .map(|offset| column_start + offset)
+            .expect("update copy column closes");
+        let column = &css[column_start..column_end];
+        assert!(
+            column.contains("min-width: 0"),
+            "release notes must yield width so the button can stay intact"
+        );
+
+        let rule_start = css
+            .find(".update-available .button {")
+            .expect("update button rule");
+        let rule_end = css[rule_start..]
+            .find('}')
+            .map(|offset| rule_start + offset)
+            .expect("update button rule closes");
+        let rule = &css[rule_start..rule_end];
+        assert!(
+            rule.contains("flex-shrink: 0"),
+            "the update button must not shrink below its label"
+        );
+        assert!(
+            rule.contains("white-space: nowrap"),
+            "the update button label must stay on one line"
+        );
+        assert!(
+            !rule.contains("border-radius"),
+            "the update button stays on the square outline control"
+        );
+
+        let updates_start = app
+            .find("settings_updates=move ||")
+            .expect("settings updates slot exists");
+        let updates_end = app[updates_start..]
+            .find("host_input_ref=")
+            .map(|offset| updates_start + offset)
+            .expect("settings updates slot ends");
+        let updates_slot = &app[updates_start..updates_end];
+        assert!(updates_slot.contains("update_launcher"));
+        assert!(
+            !updates_slot.contains("ControlWeight::Primary"),
+            "the one-line label must stay an outline button"
+        );
+    }
 }
