@@ -18,7 +18,7 @@ configuration file to edit.
 - Run object storage on your laptop for development, testing, or a personal backup target — without Docker.
 - Point any S3 client or SDK at the endpoint and use it like a bucket in the cloud. On this computer that is `127.0.0.1`. On another device on the same network, use this computer's address and port `9000`.
 - Open the console from the listening row, and copy the current keys after start. Logs stay hidden until you open them.
-- Start and stop RustFS whenever you want. Closing the window quits the launcher and stops RustFS.
+- Start and stop RustFS whenever you want. The launcher keeps running in the tray while the server works.
 - Update the launcher (and the RustFS build inside it) from the app itself.
 
 ## Download
@@ -183,12 +183,9 @@ In the console, sign in with that same access key and secret key.
 
 **Stop RustFS** shuts the server down and brings back the path and **Launch RustFS**.
 
-Closing the window quits the launcher. If RustFS is running, it is stopped before the process exits.
-Starting the app again creates a new process.
-
-While the launcher is still open, its notification-area icon is named **RustFS Launcher**. Click that icon to
-hide or show the window. Right-click it and choose **Show** to bring the window back, or **Quit** to stop
-RustFS and exit — the same result as closing the window.
+Closing the window does not quit anything — the launcher hides in the notification area and RustFS keeps
+serving. Click the tray icon to bring the window back, or right-click it and choose **Quit**, which stops the
+server and closes the app.
 
 ### 9. Uninstall
 
@@ -207,9 +204,8 @@ folder. Your data folder is left alone; delete it yourself if you no longer need
    open "/Applications/RustFS Launcher.app"
    ```
 
-3. From there, everything works as described in steps 4 to 8 above. Closing the window quits the app on macOS
-   too. The Dock icon brings the window back only while the launcher is still running, such as after a tray
-   click hides it.
+3. From there, everything works as described in steps 4 to 8 above. Clicking the Dock icon brings the window
+   back after you close it.
 
 ## A tour of the window
 
@@ -297,9 +293,8 @@ launcher itself did.
 **The browser shows XML like `AccessDenied`** — that is the S3 API answering a browser, and nothing is broken.
 Use **Open Console** for a web interface, and give the listening address to an S3 client instead.
 
-**The window disappeared** — closing it quits the launcher. Open the app again from the Start menu or
-Applications. If a tray click hid the window, click the **RustFS Launcher** icon in the notification area, or
-right-click it and choose **Show**.
+**The window disappeared** — closing the window only hides it. Use the tray icon on Windows, or the Dock icon on
+macOS.
 
 **macOS says the app "cannot be opened"** — right-click the app and choose **Open**, then confirm. The `xattr`
 command in the macOS section is an optional alternative.
