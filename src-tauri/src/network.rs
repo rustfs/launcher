@@ -72,10 +72,16 @@ fn any_tcp_online(addrs: impl IntoIterator<Item = SocketAddr>, timeout: Duration
 /// Address used to see whether a bind address is accepting connections.
 /// `0.0.0.0` and `::` listen on every interface, but connecting to them fails.
 pub(crate) fn probe_host(host: &str) -> &str {
-    match normalize_host(host) {
-        "0.0.0.0" | "*" => "127.0.0.1",
-        "::" => "::1",
-        host => host,
+    let normalized = normalize_host(host);
+    match normalized {
+        "0.0.0.0" | "*" => return "127.0.0.1",
+        "::" => return "::1",
+        _ => {}
+    }
+    match normalized.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) if ip.is_unspecified() => "127.0.0.1",
+        Ok(std::net::IpAddr::V6(ip)) if ip.is_unspecified() => "::1",
+        _ => normalized,
     }
 }
 
@@ -86,9 +92,34 @@ pub(crate) fn tcp_online(host: &str, port: u16) -> bool {
 }
 
 pub(crate) fn is_port_available(host: &str, port: u16) -> bool {
-    resolve_socket_addrs(host, port)
-        .and_then(|addrs| TcpListener::bind(addrs.as_slice()))
-        .is_ok()
+    // Ephemeral port 0 probes address-family support rather than a live port.
+    if port != 0 && tcp_online(host, port) {
+        return false;
+    }
+    let Ok(addrs) = resolve_socket_addrs(host, port) else {
+        return false;
+    };
+    if addrs.is_empty() {
+        return false;
+    }
+
+    let mut bound_any = false;
+    let mut listeners = Vec::with_capacity(addrs.len());
+    for addr in addrs {
+        match TcpListener::bind(addr) {
+            Ok(listener) => {
+                bound_any = true;
+                listeners.push(listener);
+            }
+            Err(err) if err.kind() == io::ErrorKind::AddrNotAvailable => {
+                // On dual-stack `localhost`, one family (e.g. ::1) may be disabled
+                // while 127.0.0.1 is usable. A single unassignable address still
+                // returns `false` because `bound_any` stays false.
+            }
+            Err(_) => return false,
+        }
+    }
+    bound_any
 }
 
 #[cfg(test)]
@@ -146,6 +177,9 @@ mod tests {
         assert_eq!(probe_host(" * "), "127.0.0.1");
         assert_eq!(probe_host("::"), "::1");
         assert_eq!(probe_host("[::]"), "::1");
+        assert_eq!(probe_host("::0"), "::1");
+        assert_eq!(probe_host("[::0]"), "::1");
+        assert_eq!(probe_host("0:0:0:0:0:0:0:0"), "::1");
         assert_eq!(probe_host("192.168.1.9"), "192.168.1.9");
         assert_eq!(probe_host("[::1]"), "::1");
 
@@ -187,5 +221,24 @@ mod tests {
         assert_eq!(validate_bind_host("*").unwrap_err(), "*");
         assert_eq!(validate_bind_host("   ").unwrap_err(), "empty host");
         assert!(validate_bind_host(&"a".repeat(254)).is_err());
+    }
+
+    #[test]
+    fn wildcard_and_localhost_detect_an_occupied_loopback_port() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        assert!(
+            !is_port_available("127.0.0.1", port),
+            "exact loopback bind must report occupied"
+        );
+        assert!(
+            !is_port_available("0.0.0.0", port),
+            "wildcard bind must not shadow an active 127.0.0.1 listener"
+        );
+        assert!(
+            !is_port_available("localhost", port),
+            "dual-stack localhost must check every resolved family, not just the first"
+        );
     }
 }
