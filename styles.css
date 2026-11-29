@@ -169,7 +169,7 @@ button {
 }
 
 .container.logs-open {
-  grid-template-columns: minmax(0, 1.15fr) minmax(260px, 0.85fr);
+  grid-template-columns: minmax(0, 1.05fr) minmax(320px, 0.95fr);
 }
 
 .container.logs-open .logs-section {
@@ -769,19 +769,21 @@ input:disabled {
 
 .toast-container {
   position: fixed;
-  top: 22px;
-  left: 50%;
-  transform: translateX(-50%);
+  inset-block-end: 64px;
+  inset-inline-end: 16px;
   z-index: 1000;
   display: flex;
   flex-direction: column;
+  align-items: flex-end;
   gap: 10px;
+  max-width: min(440px, calc(100vw - 32px));
   pointer-events: none;
 }
 
 .toast-item {
   pointer-events: auto;
-  min-width: 320px;
+  min-width: min(320px, calc(100vw - 32px));
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -791,13 +793,13 @@ input:disabled {
   background: var(--card);
   color: var(--foreground);
   box-shadow: var(--shadow-overlay);
-  animation: slideDown var(--duration-base) var(--ease-standard) forwards;
+  animation: toastIn var(--duration-base) var(--ease-standard) forwards;
 }
 
-@keyframes slideDown {
+@keyframes toastIn {
   from {
     opacity: 0;
-    transform: translateY(-8px);
+    transform: translateY(8px);
   }
 
   to {
@@ -825,6 +827,8 @@ input:disabled {
 
 .toast-text {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--foreground);
 }
 

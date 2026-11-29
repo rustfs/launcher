@@ -1,3 +1,4 @@
+use crate::components::toast::ToastMessage;
 use crate::i18n::{ActionLabel, Strings};
 use crate::types::{
     DEFAULT_ACCESS_KEY, DEFAULT_API_PORT, DEFAULT_CONSOLE_PORT, DEFAULT_SECRET_KEY,
@@ -208,14 +209,15 @@ pub fn first_screen_state(
     busy: bool,
     data_path_empty: bool,
     logs_requested: bool,
-    launch_failed: bool,
+    _launch_failed: bool,
 ) -> FirstScreenState {
     let action = primary_action(can_stop, busy, data_path_empty);
     let post_start = can_stop;
-    // View logs stays available after a failure, and while the panel is open,
-    // so Escape still has a button to return to. It stays off a fresh screen.
-    let show_logs_toggle = post_start || logs_requested || launch_failed;
-    let show_change_admin = post_start || launch_failed;
+    // Pre-start stays strictly Data Path + Launch (plus inline error copy on failure).
+    // View logs and Change administrator appear only after start, and logs collapse
+    // automatically as soon as RustFS stops.
+    let show_logs_toggle = post_start;
+    let show_change_admin = post_start;
     FirstScreenState {
         phase: if post_start {
             ScreenPhase::PostStart
@@ -237,14 +239,27 @@ pub fn first_screen_state(
         show_credentials_on_first_screen: false,
         show_listening_address: post_start,
         show_current_credentials: post_start,
-        show_secondary_actions: show_logs_toggle || show_change_admin,
+        show_secondary_actions: post_start,
         show_open_console: post_start,
         show_logs_toggle,
         show_change_admin,
         settings_is_primary: false,
         settings_is_overlay: true,
-        logs_visible: logs_requested,
+        logs_visible: post_start && logs_requested,
     }
+}
+
+/// Inserts a toast while dismissing any lingering in-flight progress toast
+/// ("Launching RustFS...", "Stopping RustFS...", etc.) so transient status
+/// banners never stack on top of completion or failure messages.
+pub fn push_toast_message(toasts: &mut Vec<ToastMessage>, next: ToastMessage) {
+    toasts.retain(|existing| !existing.in_flight);
+    toasts.push(next);
+}
+
+/// Dismisses a single toast by id.
+pub fn dismiss_toast_message(toasts: &mut Vec<ToastMessage>, id: u64) {
+    toasts.retain(|existing| existing.id != id);
 }
 
 pub fn control_class(weight: ControlWeight) -> &'static str {
@@ -434,28 +449,64 @@ fn match_known_failure(
         ));
     }
     if lower.contains("data path does not exist") {
-        return Some(failure(first_sentence(message), t.fix_create_folder));
+        let sentence = first_sentence(message);
+        let reason = extract_after_prefix(&sentence, "data path does not exist:")
+            .map(t.reason_data_path_not_exist)
+            .unwrap_or(sentence);
+        return Some(failure(reason, t.fix_create_folder));
     }
     if lower.contains("not a directory") {
-        return Some(failure(first_sentence(message), t.fix_folder_not_file));
+        let sentence = first_sentence(message);
+        let reason = extract_after_prefix(&sentence, "data path is not a directory:")
+            .map(t.reason_data_path_not_directory)
+            .unwrap_or(sentence);
+        return Some(failure(reason, t.fix_folder_not_file));
     }
     if lower.contains("invalid data path") {
-        return Some(failure(first_sentence(message), t.fix_pick_local_folder));
+        let sentence = first_sentence(message);
+        let reason = if lower.contains("must not start with '-'") {
+            t.reason_data_path_leading_dash.to_string()
+        } else if lower.contains("invalid characters") {
+            t.reason_data_path_invalid_chars.to_string()
+        } else {
+            extract_after_prefix(&sentence, "invalid data path:")
+                .map(t.reason_invalid_data_path)
+                .unwrap_or(sentence)
+        };
+        return Some(failure(reason, t.fix_pick_local_folder));
     }
     if lower.contains("log directory") {
-        return Some(failure(first_sentence(message), t.fix_writable_parent));
+        let sentence = first_sentence(message);
+        let reason = extract_after_prefix(&sentence, "could not create the log directory")
+            .map(t.reason_log_dir_failed)
+            .unwrap_or(sentence);
+        return Some(failure(reason, t.fix_writable_parent));
     }
     if lower.contains("already in use") {
-        return Some(failure(first_sentence(message), t.fix_port_in_use));
+        let sentence = first_sentence(message);
+        let reason = extract_port_in_use(&sentence)
+            .map(t.reason_port_in_use)
+            .unwrap_or(sentence);
+        return Some(failure(reason, t.fix_port_in_use));
     }
     if lower.contains("must be different") {
         return Some(failure(t.port_conflict.into(), t.fix_different_ports));
     }
     if lower.contains("must be a number between 1 and 65535") {
-        return Some(failure(first_sentence(message), t.fix_port_number));
+        let reason = if lower.contains("console") {
+            t.console_port_invalid.to_string()
+        } else {
+            t.api_port_invalid.to_string()
+        };
+        return Some(failure(reason, t.fix_port_number));
     }
     if lower.contains("invalid bind host") || lower.contains("invalid host") {
-        return Some(failure(first_sentence(message), t.fix_bind_host));
+        let sentence = first_sentence(message);
+        let reason = extract_after_prefix(&sentence, "invalid bind host:")
+            .or_else(|| extract_after_prefix(&sentence, "invalid host:"))
+            .map(t.reason_invalid_bind_host)
+            .unwrap_or(sentence);
+        return Some(failure(reason, t.fix_bind_host));
     }
     if lower.contains("rustfsadmin") || (lower.contains("credential") && lower.contains("default"))
     {
@@ -468,42 +519,55 @@ fn match_known_failure(
         ));
     }
     if lower.contains("binary not found") {
-        return Some(failure(ensure_sentence(message), t.fix_binary_not_found));
+        let reason = extract_after_prefix(message, "rustfs binary not found at")
+            .map(t.reason_binary_not_found)
+            .unwrap_or_else(|| ensure_sentence(message));
+        return Some(failure(reason, t.fix_binary_not_found));
     }
     if lower.contains("failed to execute") {
-        return Some(failure(ensure_sentence(message), t.fix_binary_exec));
+        let reason = extract_after_prefix(message, "failed to execute rustfs binary:")
+            .map(t.reason_binary_exec)
+            .unwrap_or_else(|| ensure_sentence(message));
+        return Some(failure(reason, t.fix_binary_exec));
     }
     if lower.contains("exit code") || lower.contains("exited with code") {
+        let reason = extract_exit_code(message)
+            .map(t.reason_exit_code)
+            .unwrap_or_else(|| ensure_sentence(message));
         // A RustFS update smoke-test (`--version`) can also exit non-zero. That
         // check does not use the data folder or the service port.
         let fix = match kind {
             OperationKind::Launch => t.fix_launch_exit,
             OperationKind::Upgrade | OperationKind::Check => t.fix_upgrade_default,
-            OperationKind::Stop => {
-                return Some(failure(ensure_sentence(message), &default_fix(kind, t)))
-            }
+            OperationKind::Stop => return Some(failure(reason, &default_fix(kind, t))),
         };
-        return Some(failure(ensure_sentence(message), fix));
+        return Some(failure(reason, fix));
     }
     if lower.contains("checksum mismatch") {
-        return Some(failure(ensure_sentence(message), t.fix_retry_rustfs_update));
+        let reason = extract_checksum_mismatch(message)
+            .map(|(asset, expected, actual)| (t.reason_checksum_mismatch)(asset, expected, actual))
+            .unwrap_or_else(|| ensure_sentence(message));
+        return Some(failure(reason, t.fix_retry_rustfs_update));
     }
     if lower.contains("network request failed") || lower.contains("timed out") {
+        let reason = extract_after_prefix(message, "network request failed:")
+            .map(t.reason_network_failed)
+            .unwrap_or_else(|| (t.reason_network_failed)(message.trim_end_matches('.').trim()));
         let fix = if matches!(kind, OperationKind::Launch | OperationKind::Stop) {
             default_fix(kind, t)
         } else {
             t.fix_network_update.to_string()
         };
-        return Some(OperationFailure {
-            reason: ensure_sentence(message),
-            fix,
-        });
+        return Some(OperationFailure { reason, fix });
     }
     if lower.contains("no update is available") {
         return Some(failure(t.reason_no_update.into(), t.fix_no_update));
     }
     if lower.contains("asset not found") || lower.contains("release asset") {
-        return Some(failure(ensure_sentence(message), t.fix_asset_missing));
+        let reason = extract_after_prefix(message, "release asset not found:")
+            .map(t.reason_asset_not_found)
+            .unwrap_or_else(|| ensure_sentence(message));
+        return Some(failure(reason, t.fix_asset_missing));
     }
     if lower.contains("not runnable")
         || lower.contains("archive did not contain")
@@ -577,6 +641,62 @@ fn first_sentence(message: &str) -> String {
         .unwrap_or_else(|| ensure_sentence(message))
 }
 
+fn extract_after_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let lower = text.to_lowercase();
+    let idx = lower.find(prefix)?;
+    let rest = text[idx + prefix.len()..]
+        .trim()
+        .trim_end_matches('.')
+        .trim();
+    if rest.is_empty() {
+        None
+    } else {
+        Some(rest)
+    }
+}
+
+fn extract_port_in_use(text: &str) -> Option<&str> {
+    let lower = text.to_lowercase();
+    let start = lower.find("port ")? + "port ".len();
+    let tail = &text[start..];
+    let port = tail.split_whitespace().next()?;
+    if port.chars().all(|ch| ch.is_ascii_digit()) && !port.is_empty() {
+        Some(port)
+    } else {
+        None
+    }
+}
+
+fn extract_exit_code(text: &str) -> Option<&str> {
+    let lower = text.to_lowercase();
+    for marker in ["exit code:", "exited with code:"] {
+        if let Some(idx) = lower.find(marker) {
+            let rest = text[idx + marker.len()..].trim();
+            let code = rest
+                .split_whitespace()
+                .next()
+                .map(|token| token.trim_end_matches('.'))
+                .filter(|token| !token.is_empty())?;
+            return Some(code);
+        }
+    }
+    None
+}
+
+fn extract_checksum_mismatch(text: &str) -> Option<(&str, &str, &str)> {
+    let rest = extract_after_prefix(text, "checksum mismatch for")?;
+    let (asset, digests) = rest.split_once(": expected ")?;
+    let (expected, actual) = digests.split_once(", got ")?;
+    let asset = asset.trim();
+    let expected = expected.trim();
+    let actual = actual.trim().trim_end_matches('.').trim();
+    if asset.is_empty() || expected.is_empty() || actual.is_empty() {
+        None
+    } else {
+        Some((asset, expected, actual))
+    }
+}
+
 fn ensure_sentence(text: &str) -> String {
     let trimmed = text.trim().trim_end_matches('.').trim();
     if trimmed.is_empty() {
@@ -588,12 +708,14 @@ fn ensure_sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        capture_endpoint, control_class, credential_in_use, display_host, endpoint_is_on_lan,
-        first_screen_state, listening_address, logs_open_by_default, normalize_saved_host,
-        operation_failure, primary_action, progress_percent, reachability_note,
-        rustfs_idle_message, settings_control_class, should_open_console_after_launch,
-        status_poll_is_current, ControlWeight, OperationKind, ScreenPhase,
+        capture_endpoint, control_class, credential_in_use, dismiss_toast_message, display_host,
+        endpoint_is_on_lan, first_screen_state, listening_address, logs_open_by_default,
+        normalize_saved_host, operation_failure, primary_action, progress_percent,
+        push_toast_message, reachability_note, rustfs_idle_message, settings_control_class,
+        should_open_console_after_launch, status_poll_is_current, ControlWeight, OperationKind,
+        ScreenPhase,
     };
+    use crate::components::toast::{ToastMessage, ToastType};
     use crate::i18n::{ActionLabel, Lang, EN};
     use crate::types::RustFsConfig;
 
@@ -800,7 +922,7 @@ mod tests {
     }
 
     #[test]
-    fn view_logs_is_the_only_way_the_panel_opens() {
+    fn view_logs_is_the_only_way_the_panel_opens_and_stopping_collapses_it() {
         assert!(!logs_open_by_default());
         assert!(!first_screen_state(true, false, false, false, false).logs_visible);
         assert!(first_screen_state(true, false, false, true, false).logs_visible);
@@ -808,12 +930,20 @@ mod tests {
         assert!(!failure.reason.to_lowercase().contains("see app logs"));
         assert!(!first_screen_state(false, false, false, false, false).logs_visible);
 
+        // Even after a launch failure, pre-start hides View logs and Change administrator.
         let failed = first_screen_state(false, false, false, false, true);
         assert!(!failed.logs_visible);
-        assert!(failed.show_logs_toggle);
-        assert!(failed.show_change_admin);
+        assert!(!failed.show_logs_toggle);
+        assert!(!failed.show_change_admin);
+        assert!(!failed.show_secondary_actions);
         assert!(!failed.show_open_console);
-        assert!(first_screen_state(false, false, false, true, false).show_logs_toggle);
+
+        // Stopping collapses an open log panel and removes the Hide logs button.
+        let after_stop = first_screen_state(false, false, false, true, false);
+        assert!(!after_stop.logs_visible);
+        assert!(!after_stop.show_logs_toggle);
+        assert!(!after_stop.show_change_admin);
+        assert!(!after_stop.show_secondary_actions);
     }
 
     #[test]
@@ -973,15 +1103,83 @@ mod tests {
     }
 
     #[test]
-    fn failure_copy_follows_the_language_but_backend_text_is_kept() {
+    fn known_backend_errors_are_localized_without_mixing_english_boilerplate() {
         let zh = Lang::Zh.strings();
         let missing = operation_failure(
             OperationKind::Launch,
-            "Data path does not exist: D:\\RustFS\\data. Create this folder, then launch again",
+            r"Data path does not exist: C:\Users\kaiwe\AppData\Local\Temp\rustfs-accept-data-dda74dd. Create this folder, then launch again",
             zh,
         );
-        assert!(missing.reason.contains("D:\\RustFS\\data"));
+        assert!(missing
+            .reason
+            .contains(r"C:\Users\kaiwe\AppData\Local\Temp\rustfs-accept-data-dda74dd"));
+        assert!(!missing.reason.contains("Data path does not exist"));
+        assert!(missing.reason.contains("数据路径不存在"));
         assert_eq!(missing.fix, zh.fix_create_folder);
+
+        let port = operation_failure(
+            OperationKind::Launch,
+            "Port 9000 is already in use. Choose a different port, or stop the program that is listening on it",
+            zh,
+        );
+        assert!(port.reason.contains("9000"));
+        assert!(!port.reason.contains("Port 9000"));
+        assert!(port.reason.contains("端口"));
+
+        let not_dir = operation_failure(
+            OperationKind::Launch,
+            "Data path is not a directory: /tmp/file.txt",
+            zh,
+        );
+        assert!(not_dir.reason.contains("/tmp/file.txt"));
+        assert!(!not_dir.reason.contains("not a directory"));
+
+        let host = operation_failure(
+            OperationKind::Launch,
+            "Invalid bind host: bad/host. Use 127.0.0.1, localhost, or an IP address such as 0.0.0.0",
+            zh,
+        );
+        assert!(host.reason.contains("bad/host"));
+        assert!(!host.reason.contains("Invalid bind host"));
+
+        let dash = operation_failure(
+            OperationKind::Launch,
+            "Invalid data path: data path must not start with '-'",
+            zh,
+        );
+        assert_eq!(dash.reason, zh.reason_data_path_leading_dash);
+
+        let log_dir = operation_failure(
+            OperationKind::Launch,
+            "could not create the log directory /readonly/logs: permission denied. Choose a data folder whose parent directory is writable",
+            zh,
+        );
+        assert!(log_dir.reason.contains("/readonly/logs"));
+        assert!(!log_dir
+            .reason
+            .contains("could not create the log directory"));
+
+        let bin_missing = operation_failure(
+            OperationKind::Launch,
+            "RustFS binary not found at /opt/rustfs",
+            zh,
+        );
+        assert!(bin_missing.reason.contains("/opt/rustfs"));
+        assert!(!bin_missing.reason.contains("binary not found"));
+
+        let exit_zh = operation_failure(OperationKind::Launch, "RustFS exited with code: 1", zh);
+        assert!(exit_zh.reason.contains('1'));
+        assert!(!exit_zh.reason.contains("exited with code"));
+
+        let checksum_zh = operation_failure(
+            OperationKind::Upgrade,
+            "Checksum mismatch for rustfs.zip: expected aaa, got bbb",
+            zh,
+        );
+        assert!(checksum_zh.reason.contains("rustfs.zip"));
+        assert!(checksum_zh.reason.contains("aaa"));
+        assert!(checksum_zh.reason.contains("bbb"));
+        assert!(!checksum_zh.reason.contains("Checksum mismatch"));
 
         let required = operation_failure(OperationKind::Launch, "Data path is required", zh);
         assert_eq!(required.reason, zh.data_path_required);
@@ -991,6 +1189,92 @@ mod tests {
             let failure = operation_failure(OperationKind::Upgrade, "See App Logs for details.", t);
             assert_eq!(failure.reason, t.reason_upgrade_default);
             assert_eq!(failure.fix, t.fix_upgrade_default);
+
+            let localized_missing = operation_failure(
+                OperationKind::Launch,
+                "Data path does not exist: /tmp/rustfs.v1/data. Create this folder, then launch again",
+                t,
+            );
+            assert!(localized_missing.reason.contains("/tmp/rustfs.v1/data"));
+            if lang != Lang::En {
+                assert!(
+                    !localized_missing
+                        .reason
+                        .contains("Data path does not exist"),
+                    "non-English locale {:?} mixed English error copy: {}",
+                    lang,
+                    localized_missing.reason
+                );
+            }
         }
+    }
+
+    #[test]
+    fn in_flight_progress_toasts_are_replaced_when_outcomes_arrive() {
+        let mut toasts = Vec::new();
+        push_toast_message(
+            &mut toasts,
+            ToastMessage {
+                message: "Launching RustFS...".into(),
+                toast_type: ToastType::Info,
+                id: 1,
+                in_flight: true,
+            },
+        );
+        assert_eq!(toasts.len(), 1);
+
+        // Result toast replaces the in-flight progress toast instead of stacking.
+        push_toast_message(
+            &mut toasts,
+            ToastMessage {
+                message: "RustFS launched successfully!".into(),
+                toast_type: ToastType::Success,
+                id: 2,
+                in_flight: false,
+            },
+        );
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0].id, 2);
+        assert_eq!(toasts[0].toast_type, ToastType::Success);
+
+        // Explicit dismissal removes only the targeted toast.
+        push_toast_message(
+            &mut toasts,
+            ToastMessage {
+                message: "Stopping RustFS...".into(),
+                toast_type: ToastType::Info,
+                id: 3,
+                in_flight: true,
+            },
+        );
+        dismiss_toast_message(&mut toasts, 3);
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0].id, 2);
+    }
+
+    #[test]
+    fn toasts_stay_clear_of_header_and_log_tabs_never_wrap_mid_word() {
+        let css = include_str!("../styles.css");
+        let logs = include_str!("logs.css");
+        let app = include_str!("app.rs");
+
+        // Toast container sits above the footer rather than top-center over the header wordmark.
+        let toast_start = css
+            .find(".toast-container {")
+            .expect("toast-container rule");
+        let toast_end = css[toast_start..]
+            .find('}')
+            .map(|offset| toast_start + offset)
+            .expect("toast-container closes");
+        let toast_rule = &css[toast_start..toast_end];
+        assert!(toast_rule.contains("inset-block-end"));
+        assert!(!toast_rule.contains("top: 22px"));
+
+        // Log header wraps cleanly between tab group and actions, keeping each tab/control nowrap.
+        assert!(logs.contains("flex-wrap: wrap"));
+        assert!(logs.contains("white-space: nowrap"));
+
+        // Stopping collapses open logs.
+        assert!(app.contains("set_logs_open.set(false)"));
     }
 }

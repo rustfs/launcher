@@ -2,10 +2,11 @@ use crate::components::config_form::ConfigForm;
 use crate::components::log_viewer::LogViewer;
 use crate::components::toast::{Toast, ToastMessage, ToastType};
 use crate::helpers::{
-    capture_endpoint, control_class, display_host, first_screen_state, logs_open_by_default,
-    operation_failure, progress_percent, reachability_note, rustfs_idle_message,
-    settings_control_class, should_open_console_after_launch, status_poll_is_current,
-    ActiveEndpoint, ControlWeight, OperationKind,
+    capture_endpoint, control_class, dismiss_toast_message, display_host, first_screen_state,
+    logs_open_by_default, operation_failure, progress_percent, push_toast_message,
+    reachability_note, rustfs_idle_message, settings_control_class,
+    should_open_console_after_launch, status_poll_is_current, ActiveEndpoint, ControlWeight,
+    OperationKind,
 };
 use crate::i18n::{provide_i18n, Lang};
 use crate::types::{
@@ -366,31 +367,44 @@ pub fn App() -> impl IntoView {
 
     let remove_toast = Callback::new(move |id: u64| {
         set_toasts.update(|current| {
-            current.retain(|t| t.id != id);
+            dismiss_toast_message(current, id);
         });
     });
 
-    let show_toast = move |message: String, toast_type: ToastType| {
+    let enqueue_toast = move |message: String, toast_type: ToastType, in_flight: bool| -> u64 {
         let id = next_log_id();
         set_toasts.update(|current| {
-            current.push(ToastMessage {
-                message,
-                toast_type,
-                id,
-            });
+            push_toast_message(
+                current,
+                ToastMessage {
+                    message,
+                    toast_type,
+                    id,
+                    in_flight,
+                },
+            );
         });
 
         let Some(window) = web_sys::window() else {
-            return;
+            return id;
         };
+        let timeout_ms = if in_flight { 15000 } else { 3000 };
         let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
             Closure::once_into_js(move || {
                 remove_toast.run(id);
             })
             .unchecked_ref(),
-            3000,
+            timeout_ms,
         );
+        id
     };
+
+    let show_toast = move |message: String, toast_type: ToastType| {
+        let _ = enqueue_toast(message, toast_type, false);
+    };
+
+    let show_progress_toast =
+        move |message: String| -> u64 { enqueue_toast(message, ToastType::Info, true) };
 
     let report_failure = move |kind: OperationKind, raw: String| {
         let failure = operation_failure(kind, &raw, i18n.t_untracked());
@@ -532,6 +546,11 @@ pub fn App() -> impl IntoView {
         }
     });
     Effect::new(move |_| {
+        if !can_stop.get() {
+            set_logs_open.set(false);
+        }
+    });
+    Effect::new(move |_| {
         if can_stop.get() && session.get().is_none() {
             let current = config.get();
             set_session.set(Some(capture_endpoint(
@@ -619,6 +638,7 @@ pub fn App() -> impl IntoView {
                     set_service_status.set(false);
                     set_session.set(None);
                     set_admin_open.set(false);
+                    set_logs_open.set(false);
                     invalidate_status_polls();
                     sync_runtime_status(config, set_is_running, set_can_stop, set_service_status);
                     report_failure(
@@ -739,10 +759,8 @@ pub fn App() -> impl IntoView {
         set_action_failure.set(None);
         invalidate_status_polls();
         set_action_busy.set(true);
-        show_toast(
-            i18n.t_untracked().launching_rustfs.to_string(),
-            ToastType::Info,
-        );
+        let progress_toast_id =
+            show_progress_toast(i18n.t_untracked().launching_rustfs.to_string());
 
         let now = js_sys::Date::new_0().to_locale_time_string("en-US");
         push_log(
@@ -763,6 +781,7 @@ pub fn App() -> impl IntoView {
         spawn_local(async move {
             // Check if we're in Tauri environment
             if !is_tauri() {
+                remove_toast.run(progress_toast_id);
                 report_failure(
                     OperationKind::Launch,
                     "Not running in Tauri environment".to_string(),
@@ -810,6 +829,7 @@ pub fn App() -> impl IntoView {
             let validate_args = js_sys::Object::new();
             set_js_field(&validate_args, "config", config_js);
             if let Err(err) = tauri_invoke("validate_config", validate_args.into()).await {
+                remove_toast.run(progress_toast_id);
                 let message = js_error_message(err);
                 report_failure(OperationKind::Launch, message.clone());
                 push_log(
@@ -854,6 +874,7 @@ pub fn App() -> impl IntoView {
                                 set_session.set(Some(launched));
                                 set_action_busy.set(false);
                                 set_action_failure.set(None);
+                                remove_toast.run(progress_toast_id);
                                 show_toast(
                                     i18n.t_untracked().launch_succeeded.to_string(),
                                     ToastType::Success,
@@ -865,6 +886,7 @@ pub fn App() -> impl IntoView {
                                     APP_LOG_CAPACITY,
                                 );
                             } else {
+                                remove_toast.run(progress_toast_id);
                                 report_failure(
                                     OperationKind::Launch,
                                     format!("Launch failed: {message}"),
@@ -882,6 +904,7 @@ pub fn App() -> impl IntoView {
                             settle_runtime();
                         }
                         Err(_) => {
+                            remove_toast.run(progress_toast_id);
                             report_failure(
                                 OperationKind::Launch,
                                 "RustFS launch command failed".to_string(),
@@ -900,6 +923,7 @@ pub fn App() -> impl IntoView {
                     }
                 }
                 Err(err) => {
+                    remove_toast.run(progress_toast_id);
                     let message = js_error_message(err);
                     report_failure(OperationKind::Launch, format!("Launch failed: {message}"));
                     push_log(
@@ -923,10 +947,7 @@ pub fn App() -> impl IntoView {
         set_action_failure.set(None);
         invalidate_status_polls();
         set_action_busy.set(true);
-        show_toast(
-            i18n.t_untracked().stopping_rustfs.to_string(),
-            ToastType::Info,
-        );
+        let progress_toast_id = show_progress_toast(i18n.t_untracked().stopping_rustfs.to_string());
         push_log(
             set_app_logs,
             "Stopping RustFS...".to_string(),
@@ -944,9 +965,11 @@ pub fn App() -> impl IntoView {
                                 set_service_status.set(false);
                                 set_session.set(None);
                                 set_admin_open.set(false);
+                                set_logs_open.set(false);
                                 set_action_busy.set(false);
                                 set_action_failure.set(None);
                                 settle_runtime();
+                                remove_toast.run(progress_toast_id);
                                 show_toast(
                                     i18n.t_untracked().rustfs_stopped.to_string(),
                                     ToastType::Success,
@@ -959,6 +982,7 @@ pub fn App() -> impl IntoView {
                             } else {
                                 set_action_busy.set(false);
                                 settle_runtime();
+                                remove_toast.run(progress_toast_id);
                                 report_failure(
                                     OperationKind::Stop,
                                     format!("Failed to stop: {}", res.message),
@@ -973,6 +997,7 @@ pub fn App() -> impl IntoView {
                         Err(_) => {
                             set_action_busy.set(false);
                             settle_runtime();
+                            remove_toast.run(progress_toast_id);
                             report_failure(
                                 OperationKind::Stop,
                                 "Failed to parse stop response".to_string(),
@@ -983,6 +1008,7 @@ pub fn App() -> impl IntoView {
                 Err(err) => {
                     set_action_busy.set(false);
                     settle_runtime();
+                    remove_toast.run(progress_toast_id);
                     report_failure(OperationKind::Stop, js_error_message(err));
                 }
             }
@@ -1108,13 +1134,14 @@ pub fn App() -> impl IntoView {
         set_action_failure.set(None);
         set_is_installing_update.set(true);
         set_update_progress.set(Some(0));
-        show_toast(t.installing_launcher_update.to_string(), ToastType::Info);
+        let progress_toast_id = show_progress_toast(t.installing_launcher_update.to_string());
         spawn_local(async move {
             match tauri_invoke("install_update", empty_args()).await {
                 Ok(result) => {
                     if serde_wasm_bindgen::from_value::<CommandResponse>(result).is_err() {
                         set_is_installing_update.set(false);
                         set_update_progress.set(None);
+                        remove_toast.run(progress_toast_id);
                         report_failure(
                             OperationKind::Upgrade,
                             "Launcher update failed. See App Logs for details.".to_string(),
@@ -1124,6 +1151,7 @@ pub fn App() -> impl IntoView {
                 Err(err) => {
                     set_is_installing_update.set(false);
                     set_update_progress.set(None);
+                    remove_toast.run(progress_toast_id);
                     let message = format!("Launcher update failed: {}", js_error_message(err));
                     push_log(set_app_logs, format!("[ERROR] {message}"), APP_LOG_CAPACITY);
                     report_failure(OperationKind::Upgrade, message);
@@ -1145,12 +1173,13 @@ pub fn App() -> impl IntoView {
         set_action_failure.set(None);
         set_is_installing_rustfs.set(true);
         set_rustfs_update_progress.set(Some(0));
-        show_toast(t.installing_rustfs_update.to_string(), ToastType::Info);
+        let progress_toast_id = show_progress_toast(t.installing_rustfs_update.to_string());
         spawn_local(async move {
             match tauri_invoke("install_rustfs_update", empty_args()).await {
                 Ok(result) => match serde_wasm_bindgen::from_value::<CommandResponse>(result) {
                     Ok(response) => {
                         set_action_failure.set(None);
+                        remove_toast.run(progress_toast_id);
                         show_toast(response.message.clone(), ToastType::Success);
                         push_log(set_app_logs, response.message, APP_LOG_CAPACITY);
                         if let Ok(version_value) =
@@ -1179,6 +1208,7 @@ pub fn App() -> impl IntoView {
                         );
                     }
                     Err(_) => {
+                        remove_toast.run(progress_toast_id);
                         report_failure(
                             OperationKind::Upgrade,
                             "RustFS update failed. See App Logs for details.".to_string(),
@@ -1186,6 +1216,7 @@ pub fn App() -> impl IntoView {
                     }
                 },
                 Err(err) => {
+                    remove_toast.run(progress_toast_id);
                     let message = format!("RustFS update failed: {}", js_error_message(err));
                     push_log(set_app_logs, format!("[ERROR] {message}"), APP_LOG_CAPACITY);
                     report_failure(OperationKind::Upgrade, message);
