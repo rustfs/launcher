@@ -224,6 +224,8 @@ pub struct FirstScreenState {
     pub stop_is_only_primary: bool,
     pub show_network_on_first_screen: bool,
     pub show_credentials_on_first_screen: bool,
+    pub show_upgrade_on_first_screen: bool,
+    pub upgrade_in_settings: bool,
     pub show_listening_address: bool,
     pub show_current_credentials: bool,
     pub show_secondary_actions: bool,
@@ -270,6 +272,8 @@ pub fn first_screen_state(
         stop_is_only_primary: post_start,
         show_network_on_first_screen: false,
         show_credentials_on_first_screen: false,
+        show_upgrade_on_first_screen: false,
+        upgrade_in_settings: true,
         show_listening_address: post_start,
         show_current_credentials: post_start,
         show_secondary_actions: show_logs_toggle || show_change_admin,
@@ -719,6 +723,8 @@ mod tests {
         assert!(!state.stop_visible);
         assert!(!state.show_network_on_first_screen);
         assert!(!state.show_credentials_on_first_screen);
+        assert!(!state.show_upgrade_on_first_screen);
+        assert!(state.upgrade_in_settings);
         assert!(!state.show_listening_address);
         assert!(!state.show_current_credentials);
         assert!(!state.show_secondary_actions);
@@ -763,6 +769,8 @@ mod tests {
         assert!(state.show_secondary_actions);
         assert!(!state.show_network_on_first_screen);
         assert!(!state.show_credentials_on_first_screen);
+        assert!(!state.show_upgrade_on_first_screen);
+        assert!(state.upgrade_in_settings);
         assert!(!state.logs_visible);
         assert_eq!(
             control_class(ControlWeight::Destructive),
@@ -1087,5 +1095,54 @@ mod tests {
             assert!(!t.cancel.is_empty());
             assert!(!t.create_and_launch.is_empty());
         }
+    }
+
+    #[test]
+    fn upgrade_action_is_off_the_footer_and_inside_settings_overlay() {
+        let app = include_str!("app.rs");
+        let config_form = include_str!("components/config_form.rs");
+        let css = include_str!("../styles.css");
+
+        let footer_start = app
+            .find(r#"<footer class="footer">"#)
+            .expect("footer exists");
+        let footer_end = app[footer_start..]
+            .find("</footer>")
+            .map(|offset| footer_start + offset)
+            .expect("footer closes");
+        let footer = &app[footer_start..footer_end];
+
+        assert!(
+            !footer.contains("upgrade"),
+            "footer must not contain an Upgrade action"
+        );
+        assert!(footer.contains("WEBSITE_URL"));
+        assert!(footer.contains("DOCS_URL"));
+        assert!(footer.contains("GITHUB_URL"));
+
+        assert!(!app.contains("upgrade_open"));
+        assert!(!app.contains("overlay-panel-upgrade"));
+        assert!(!css.contains(".overlay-panel-upgrade"));
+
+        assert!(config_form.contains("overlay-panel-settings"));
+        assert!(config_form.contains("settings_updates.run()"));
+        assert!(app.contains("settings_updates=move ||"));
+        assert!(app.contains(r#"id="settings-updates-title""#));
+        assert!(app.contains("check_for_updates"));
+        assert!(app.contains("update_launcher"));
+        assert!(app.contains("update_rustfs"));
+        let updates_start = app
+            .find("settings_updates=move ||")
+            .expect("settings updates slot exists");
+        let updates_end = app[updates_start..]
+            .find("host_input_ref=")
+            .map(|offset| updates_start + offset)
+            .expect("settings updates slot ends");
+        let updates_slot = &app[updates_start..updates_end];
+        assert!(
+            !updates_slot.contains("ControlWeight::Primary"),
+            "updates inside settings must not add a second primary button"
+        );
+        assert!(css.contains(".settings-section"));
     }
 }

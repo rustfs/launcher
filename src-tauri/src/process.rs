@@ -14,6 +14,15 @@ use tauri::Manager;
 
 const EARLY_EXIT_WAIT: Duration = Duration::from_millis(400);
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn is_windows_drive_relative(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && !matches!(bytes.get(2), Some(b'\\') | Some(b'/'))
+}
+
 pub(crate) fn validate_data_path(path: &str) -> Result<&str> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
@@ -27,6 +36,13 @@ pub(crate) fn validate_data_path(path: &str) -> Result<&str> {
     if trimmed.contains('\0') {
         return Err(Error::InvalidDataPath(
             "data path contains invalid characters".to_string(),
+        ));
+    }
+    #[cfg(windows)]
+    if is_windows_drive_relative(trimmed) {
+        return Err(Error::InvalidDataPath(
+            "Windows drive path must include a root slash (for example C:\\RustFS\\data)"
+                .to_string(),
         ));
     }
     Ok(trimmed)
@@ -611,6 +627,15 @@ mod tests {
             Err(Error::InvalidDataPath(_))
         ));
         assert!(validate_data_path("/tmp/rustfs-data").is_ok());
+
+        assert!(is_windows_drive_relative("C:"));
+        assert!(is_windows_drive_relative("C:rustfs-data"));
+        assert!(is_windows_drive_relative(r"d:sub\dir"));
+        assert!(!is_windows_drive_relative(r"C:\"));
+        assert!(!is_windows_drive_relative(r"C:\rustfs-data"));
+        assert!(!is_windows_drive_relative("C:/rustfs-data"));
+        assert!(!is_windows_drive_relative(r"\\server\share\data"));
+        assert!(!is_windows_drive_relative("/tmp/rustfs-data"));
     }
 
     #[test]

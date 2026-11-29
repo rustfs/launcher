@@ -657,10 +657,27 @@ input:disabled {
   box-shadow: var(--shadow-overlay);
 }
 
-.overlay-panel-upgrade {
-  inset-block-start: auto;
-  inset-block-end: 56px;
+.overlay-panel-settings {
   width: min(440px, calc(100% - 32px));
+  max-height: calc(100% - 96px);
+}
+
+.settings-section {
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-section h3 {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--foreground);
 }
 
 .overlay-panel-confirm {
