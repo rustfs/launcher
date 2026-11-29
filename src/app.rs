@@ -6,7 +6,8 @@ use crate::helpers::{
     launch_preflight_decision, logs_open_by_default, operation_failure, probe_target_host,
     progress_percent, push_toast_message, reachability_note, rustfs_idle_message,
     settings_control_class, should_open_console_after_launch, status_poll_is_current,
-    ActiveEndpoint, ControlWeight, LaunchPreflightDecision, MissingDirConfirmation, OperationKind,
+    ActiveEndpoint, ControlWeight, LaunchPreflightDecision, ListenerDismiss, ListenerRefresh,
+    MissingDirConfirmation, OperationKind,
 };
 use crate::i18n::{provide_i18n, Lang};
 use crate::types::{
@@ -198,6 +199,7 @@ static NEXT_LOG_ID: AtomicU64 = AtomicU64::new(1);
 static HEALTH_CHECK_STARTED: AtomicBool = AtomicBool::new(false);
 static UPDATE_CHECK_STARTED: AtomicBool = AtomicBool::new(false);
 static STATUS_GENERATION: AtomicU64 = AtomicU64::new(0);
+static LISTENER_DISMISS_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn trap_dialog_tab(ev: &web_sys::KeyboardEvent) {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
@@ -272,6 +274,16 @@ fn invalidate_status_polls() {
     STATUS_GENERATION.fetch_add(1, Ordering::SeqCst);
 }
 
+fn current_listener_dismiss_generation() -> u64 {
+    LISTENER_DISMISS_GENERATION.load(Ordering::SeqCst)
+}
+
+fn dismiss_listener_hint(set_dismissed: WriteSignal<bool>) {
+    let next = ListenerDismiss::observe(false, current_listener_dismiss_generation()).dismiss();
+    LISTENER_DISMISS_GENERATION.store(next.generation, Ordering::SeqCst);
+    set_dismissed.set(next.dismissed);
+}
+
 fn next_log_id() -> u64 {
     NEXT_LOG_ID.fetch_add(1, Ordering::Relaxed)
 }
@@ -297,8 +309,12 @@ fn sync_runtime_status(
     set_is_running: WriteSignal<bool>,
     set_can_stop: WriteSignal<bool>,
     set_service_status: WriteSignal<bool>,
+    external_listener_dismissed: ReadSignal<bool>,
+    set_external_listener_dismissed: WriteSignal<bool>,
+    refresh: ListenerRefresh,
 ) {
     let generation = current_status_generation();
+    let captured_dismiss = current_listener_dismiss_generation();
     spawn_local(async move {
         if !is_tauri() {
             set_is_running.set(false);
@@ -325,6 +341,12 @@ fn sync_runtime_status(
             return;
         }
 
+        let next_dismiss = ListenerDismiss::observe(
+            external_listener_dismissed.get_untracked(),
+            current_listener_dismiss_generation(),
+        )
+        .apply_refresh(refresh, captured_dismiss);
+        set_external_listener_dismissed.set(next_dismiss.dismissed);
         set_service_status.set(status.service_online);
         set_can_stop.set(status.managed_running);
         set_is_running.set(status.managed_running || status.service_online);
@@ -365,6 +387,21 @@ pub fn App() -> impl IntoView {
     let (admin_open, set_admin_open) = signal(false);
     let (pending_create_dir, set_pending_create_dir) = signal(None::<MissingDirConfirmation>);
     let (session, set_session) = signal(None::<ActiveEndpoint>);
+    // Set when a data-path edit hides the external-listener sentence.
+    // Background status reads leave it set. Launch, stop, exit, and update
+    // reads may clear it when their read is still current.
+    let (external_listener_dismissed, set_external_listener_dismissed) = signal(false);
+    let sync_status = Callback::new(move |refresh: ListenerRefresh| {
+        sync_runtime_status(
+            config,
+            set_is_running,
+            set_can_stop,
+            set_service_status,
+            external_listener_dismissed,
+            set_external_listener_dismissed,
+            refresh,
+        );
+    });
     let settings_button_ref = NodeRef::<leptos::html::Button>::new();
     let admin_button_ref = NodeRef::<leptos::html::Button>::new();
     let cancel_create_dir_ref = NodeRef::<leptos::html::Button>::new();
@@ -569,8 +606,10 @@ pub fn App() -> impl IntoView {
     Effect::new(move |_| {
         let current = config.get();
         let _ = (&current.host, current.port);
+        // Any config write re-runs this effect, including a data-path edit.
+        // That edit dismisses the external-listener sentence; this read must not put it back.
         if is_tauri() && !can_stop.get_untracked() && !action_busy.get_untracked() {
-            sync_runtime_status(config, set_is_running, set_can_stop, set_service_status);
+            sync_status.run(ListenerRefresh::Background);
         }
     });
     Effect::new(move |_| {
@@ -601,14 +640,14 @@ pub fn App() -> impl IntoView {
             return;
         }
 
-        sync_runtime_status(config, set_is_running, set_can_stop, set_service_status);
+        sync_status.run(ListenerRefresh::Background);
 
         let Some(window) = web_sys::window() else {
             return;
         };
 
         let closure = Closure::wrap(Box::new(move || {
-            sync_runtime_status(config, set_is_running, set_can_stop, set_service_status);
+            sync_status.run(ListenerRefresh::Background);
         }) as Box<dyn FnMut()>);
 
         let _ = window.set_interval_with_callback_and_timeout_and_arguments_0(
@@ -672,7 +711,7 @@ pub fn App() -> impl IntoView {
                     set_admin_open.set(false);
                     set_logs_open.set(false);
                     invalidate_status_polls();
-                    sync_runtime_status(config, set_is_running, set_can_stop, set_service_status);
+                    sync_status.run(ListenerRefresh::AfterAction);
                     report_failure(
                         OperationKind::Launch,
                         format!("RustFS exited with code: {exit_code}"),
@@ -766,7 +805,7 @@ pub fn App() -> impl IntoView {
 
     let settle_runtime = move || {
         invalidate_status_polls();
-        sync_runtime_status(config, set_is_running, set_can_stop, set_service_status);
+        sync_status.run(ListenerRefresh::AfterAction);
     };
 
     let open_service_url = move |url: String| {
@@ -1383,12 +1422,7 @@ pub fn App() -> impl IntoView {
                         set_service_status.set(false);
                         set_session.set(None);
                         set_admin_open.set(false);
-                        sync_runtime_status(
-                            config,
-                            set_is_running,
-                            set_can_stop,
-                            set_service_status,
-                        );
+                        sync_status.run(ListenerRefresh::AfterAction);
                     }
                     Err(_) => {
                         remove_toast.run(progress_toast_id);
@@ -1575,6 +1609,10 @@ pub fn App() -> impl IntoView {
                             action_busy=action_busy
                             on_launch=Callback::new(launch_rustfs)
                             clear_action_failure=Callback::new(move |_| set_action_failure.set(None))
+                            dismiss_external_listener=Callback::new(move |_| {
+                                dismiss_listener_hint(set_external_listener_dismissed);
+                            })
+                            external_listener_dismissed=external_listener_dismissed
                             settings_open=settings_open
                             set_settings_open=set_settings_open
                             on_dismiss_settings=Callback::new(move |_| close_settings())
@@ -1998,5 +2036,44 @@ mod tests {
         assert!(loaded.console_enable);
         assert_eq!(loaded.access_key.as_deref(), Some(DEFAULT_ACCESS_KEY));
         assert_eq!(loaded.secret_key.as_deref(), Some(DEFAULT_SECRET_KEY));
+    }
+
+    #[test]
+    fn background_status_reads_do_not_restore_a_dismissed_external_listener() {
+        let src = include_str!("app.rs").split("#[cfg(test)]").next().unwrap();
+
+        let host_effect = src
+            .split("let _ = (&current.host, current.port);")
+            .nth(1)
+            .unwrap()
+            .split("Effect::new")
+            .next()
+            .unwrap();
+        assert!(
+            host_effect.contains("sync_status.run(ListenerRefresh::Background)"),
+            "a data-path edit re-runs the config status effect and must not restore the sentence"
+        );
+        assert!(!host_effect.contains("ListenerRefresh::AfterAction"));
+
+        let before_interval = src
+            .split("set_interval_with_callback_and_timeout_and_arguments_0")
+            .next()
+            .unwrap();
+        let interval_closure = before_interval.rsplit("Closure::wrap").next().unwrap();
+        assert!(
+            interval_closure.contains("sync_status.run(ListenerRefresh::Background)"),
+            "the 3s poll must not restore a dismissed external-listener sentence"
+        );
+        assert!(!interval_closure.contains("ListenerRefresh::AfterAction"));
+
+        let settle = src
+            .split("let settle_runtime")
+            .nth(1)
+            .unwrap()
+            .split("let open_service_url")
+            .next()
+            .unwrap();
+        assert!(settle.contains("sync_status.run(ListenerRefresh::AfterAction)"));
+        assert!(!settle.contains("ListenerRefresh::Background"));
     }
 }

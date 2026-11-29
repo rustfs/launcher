@@ -1,5 +1,6 @@
 use crate::helpers::{
-    control_class, first_screen_state, primary_action, ControlWeight, OperationFailure,
+    control_class, external_listener_visible, first_screen_state, primary_action, ControlWeight,
+    OperationFailure,
 };
 use crate::i18n::{use_i18n, Strings};
 use crate::types::{RustFsConfig, DEFAULT_API_PORT, DEFAULT_CONSOLE_PORT, DEFAULT_HOST};
@@ -121,6 +122,8 @@ pub fn ConfigForm(
     #[prop(into)] action_busy: Signal<bool>,
     #[prop(into)] on_launch: Callback<SubmitEvent>,
     #[prop(into)] clear_action_failure: Callback<()>,
+    #[prop(into)] dismiss_external_listener: Callback<()>,
+    #[prop(into)] external_listener_dismissed: Signal<bool>,
     #[prop(into)] settings_open: Signal<bool>,
     #[prop(into)] set_settings_open: WriteSignal<bool>,
     #[prop(into)] on_dismiss_settings: Callback<()>,
@@ -147,6 +150,14 @@ pub fn ConfigForm(
             .map(|p| p.to_string())
             .unwrap_or_default(),
     );
+
+    // Edit, browse, and drop share one write so every path change clears both
+    // the red alert and the grey external-listener sentence.
+    let apply_data_path = Callback::new(move |path: String| {
+        clear_action_failure.run(());
+        dismiss_external_listener.run(());
+        set_config.update(|c| c.data_path = path);
+    });
 
     let sync_ports_and_errors = move |api_raw: &str, console_raw: &str, console_enable: bool| {
         match evaluate_settings_ports(api_raw, console_raw, console_enable) {
@@ -224,8 +235,7 @@ pub fn ConfigForm(
                                     if let Some(first_path) =
                                         extract_dropped_paths(&payload).into_iter().next()
                                     {
-                                        clear_action_failure.run(());
-                                        set_config.update(|c| c.data_path = first_path);
+                                        apply_data_path.run(first_path);
                                     }
                                 }
                             })
@@ -301,8 +311,7 @@ pub fn ConfigForm(
 
             if let Some(result) = open(options).await.as_string() {
                 if !result.is_empty() {
-                    clear_action_failure.run(());
-                    set_config.update(|c| c.data_path = result);
+                    apply_data_path.run(result);
                 }
             }
         });
@@ -376,9 +385,7 @@ pub fn ConfigForm(
                             prop:value=move || config.get().data_path
                             disabled=move || action_busy.get()
                             on:input=move |ev| {
-                                let value = event_target_value(&ev);
-                                clear_action_failure.run(());
-                                set_config.update(|c| c.data_path = value);
+                                apply_data_path.run(event_target_value(&ev));
                             }
                         />
                         <button
@@ -405,7 +412,13 @@ pub fn ConfigForm(
                 </div>
             </Show>
 
-            <Show when=move || is_running.get() && !can_stop.get()>
+            <Show when=move || {
+                external_listener_visible(
+                    is_running.get(),
+                    can_stop.get(),
+                    external_listener_dismissed.get(),
+                )
+            }>
                 <p class="field-hint">
                     {move || i18n.t().external_listener}
                 </p>
@@ -665,5 +678,54 @@ mod tests {
             "port inputs must use text + inputmode=numeric so WebView does not coerce badInput to empty string"
         );
         assert!(src.contains(r#"inputmode="numeric""#));
+    }
+
+    #[test]
+    fn data_path_edit_browse_and_drop_dismiss_the_external_listener() {
+        let src = include_str!("config_form.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        assert_eq!(
+            src.matches("c.data_path =").count(),
+            1,
+            "typing, browse, and drop must share one data-path write"
+        );
+        assert_eq!(
+            src.matches("apply_data_path.run").count(),
+            3,
+            "typing, browse, and drop must each apply the shared path update"
+        );
+        let apply = src
+            .split("let apply_data_path")
+            .nth(1)
+            .expect("apply_data_path")
+            .split("let handle_submit")
+            .next()
+            .unwrap();
+        assert!(apply.contains("dismiss_external_listener.run"));
+        assert!(apply.contains("clear_action_failure.run"));
+        assert!(
+            src.contains("external_listener_visible("),
+            "the grey sentence must follow the dismiss flag"
+        );
+        assert!(
+            !src.contains("is_running.get() && !can_stop.get()"),
+            "the grey sentence must not ignore a data-path dismiss"
+        );
+
+        let submit = src
+            .split("let handle_submit")
+            .nth(1)
+            .unwrap()
+            .split("let screen")
+            .next()
+            .unwrap();
+        assert!(submit.contains("clear_action_failure.run"));
+        assert!(
+            !submit.contains("dismiss_external_listener"),
+            "launching must not dismiss the external-listener sentence before the new result"
+        );
+        assert!(!submit.contains("apply_data_path"));
     }
 }
