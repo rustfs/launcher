@@ -1,9 +1,9 @@
 //! UI translations.
 //!
 //! Every language is one `Strings` value, so a missing translation is a
-//! compile error rather than a blank label. Messages that come from the
-//! backend (errors, release notes, platform names) and log lines are shown as
-//! received and are not translated here.
+//! compile error rather than a blank label. Known backend errors are localized
+//! here while preserving dynamic details (paths, ports, hosts, exit codes, and
+//! checksums). Release notes, platform names, and raw log lines stay verbatim.
 
 use leptos::prelude::*;
 
@@ -257,6 +257,21 @@ pub struct Strings {
     pub reason_no_update: &'static str,
     pub reason_not_connected: &'static str,
     pub reason_unreadable_result: &'static str,
+    pub reason_data_path_not_exist: fn(&str) -> String,
+    pub reason_data_path_not_directory: fn(&str) -> String,
+    pub reason_create_dir_failed: fn(&str) -> String,
+    pub reason_invalid_data_path: fn(&str) -> String,
+    pub reason_data_path_leading_dash: &'static str,
+    pub reason_data_path_invalid_chars: &'static str,
+    pub reason_log_dir_failed: fn(&str) -> String,
+    pub reason_port_in_use: fn(&str) -> String,
+    pub reason_invalid_bind_host: fn(&str) -> String,
+    pub reason_binary_not_found: fn(&str) -> String,
+    pub reason_binary_exec: fn(&str) -> String,
+    pub reason_exit_code: fn(&str) -> String,
+    pub reason_checksum_mismatch: fn(&str, &str, &str) -> String,
+    pub reason_network_failed: fn(&str) -> String,
+    pub reason_asset_not_found: fn(&str) -> String,
 
     // First-screen fixes
     pub fix_launch_default: &'static str,
@@ -398,6 +413,23 @@ pub const EN: Strings = Strings {
     reason_no_update: "No update is available.",
     reason_not_connected: "The window is not connected to the desktop shell.",
     reason_unreadable_result: "The launcher could not read the result of the action.",
+    reason_data_path_not_exist: |path| format!("Data path does not exist: {path}."),
+    reason_data_path_not_directory: |path| format!("Data path is not a directory: {path}."),
+    reason_create_dir_failed: |detail| format!("Failed to create data directory {detail}."),
+    reason_invalid_data_path: |detail| format!("Invalid data path: {detail}."),
+    reason_data_path_leading_dash: "Invalid data path: path must not start with '-'.",
+    reason_data_path_invalid_chars: "Invalid data path: path contains invalid characters.",
+    reason_log_dir_failed: |detail| format!("Could not create the log directory: {detail}."),
+    reason_port_in_use: |port| format!("Port {port} is already in use."),
+    reason_invalid_bind_host: |host| format!("Invalid bind host: {host}."),
+    reason_binary_not_found: |path| format!("RustFS binary not found at {path}."),
+    reason_binary_exec: |detail| format!("Failed to execute RustFS binary: {detail}."),
+    reason_exit_code: |code| format!("RustFS exited with exit code: {code}."),
+    reason_checksum_mismatch: |asset, expected, actual| {
+        format!("Checksum mismatch for {asset}: expected {expected}, got {actual}.")
+    },
+    reason_network_failed: |detail| format!("Network request failed: {detail}."),
+    reason_asset_not_found: |asset| format!("Release asset not found: {asset}."),
 
     fix_launch_default: "Check the data path and ports, then launch again.",
     fix_stop_default: "Press Stop RustFS again. If the service is still running, quit the launcher from the tray menu.",
@@ -530,6 +562,23 @@ pub const ZH: Strings = Strings {
     reason_no_update: "没有可用的更新。",
     reason_not_connected: "窗口没有连接到桌面程序。",
     reason_unreadable_result: "启动器无法读取操作结果。",
+    reason_data_path_not_exist: |path| format!("数据路径不存在：{path}。"),
+    reason_data_path_not_directory: |path| format!("数据路径不是文件夹：{path}。"),
+    reason_create_dir_failed: |detail| format!("无法创建数据目录：{detail}。"),
+    reason_invalid_data_path: |detail| format!("无效的数据路径：{detail}。"),
+    reason_data_path_leading_dash: "无效的数据路径：路径不能以“-”开头。",
+    reason_data_path_invalid_chars: "无效的数据路径：路径包含无效字符。",
+    reason_log_dir_failed: |detail| format!("无法创建日志目录：{detail}。"),
+    reason_port_in_use: |port| format!("端口 {port} 已被占用。"),
+    reason_invalid_bind_host: |host| format!("无效的监听地址：{host}。"),
+    reason_binary_not_found: |path| format!("未找到 RustFS 二进制文件：{path}。"),
+    reason_binary_exec: |detail| format!("无法启动 RustFS 二进制文件：{detail}。"),
+    reason_exit_code: |code| format!("RustFS 异常退出（退出码：{code}）。"),
+    reason_checksum_mismatch: |asset, expected, actual| {
+        format!("文件 {asset} 校验和不匹配：预期 {expected}，实际 {actual}。")
+    },
+    reason_network_failed: |detail| format!("网络请求失败：{detail}。"),
+    reason_asset_not_found: |asset| format!("未找到发布文件：{asset}。"),
 
     fix_launch_default: "请检查数据路径和端口，然后重新启动。",
     fix_stop_default: "请再次点击“停止 RustFS”。如果服务仍在运行，请从托盘菜单退出启动器。",
@@ -659,6 +708,23 @@ pub const FR: Strings = Strings {
     reason_no_update: "Aucune mise à jour n'est disponible.",
     reason_not_connected: "La fenêtre n'est pas connectée à l'application de bureau.",
     reason_unreadable_result: "Le lanceur n'a pas pu lire le résultat de l'action.",
+    reason_data_path_not_exist: |path| format!("Le chemin des données n'existe pas : {path}."),
+    reason_data_path_not_directory: |path| format!("Le chemin des données n'est pas un dossier : {path}."),
+    reason_create_dir_failed: |detail| format!("Impossible de créer le dossier de données : {detail}."),
+    reason_invalid_data_path: |detail| format!("Chemin des données invalide : {detail}."),
+    reason_data_path_leading_dash: "Chemin des données invalide : le chemin ne doit pas commencer par « - ».",
+    reason_data_path_invalid_chars: "Chemin des données invalide : le chemin contient des caractères non valides.",
+    reason_log_dir_failed: |detail| format!("Impossible de créer le dossier des journaux : {detail}."),
+    reason_port_in_use: |port| format!("Le port {port} est déjà utilisé."),
+    reason_invalid_bind_host: |host| format!("Hôte d'écoute invalide : {host}."),
+    reason_binary_not_found: |path| format!("Binaire RustFS introuvable à {path}."),
+    reason_binary_exec: |detail| format!("Impossible d'exécuter le binaire RustFS : {detail}."),
+    reason_exit_code: |code| format!("RustFS s'est arrêté avec le code de sortie : {code}."),
+    reason_checksum_mismatch: |asset, expected, actual| {
+        format!("Somme de contrôle incorrecte pour {asset} : attendu {expected}, obtenu {actual}.")
+    },
+    reason_network_failed: |detail| format!("Échec de la requête réseau : {detail}."),
+    reason_asset_not_found: |asset| format!("Fichier de version introuvable : {asset}."),
 
     fix_launch_default: "Vérifiez le chemin des données et les ports, puis relancez.",
     fix_stop_default: "Cliquez à nouveau sur « Arrêter RustFS ». Si le service tourne toujours, quittez le lanceur depuis le menu de la barre d'état.",
@@ -788,6 +854,23 @@ pub const JA: Strings = Strings {
     reason_no_update: "利用できる更新はありません。",
     reason_not_connected: "ウィンドウがデスクトップアプリに接続されていません。",
     reason_unreadable_result: "ランチャーが操作の結果を読み取れませんでした。",
+    reason_data_path_not_exist: |path| format!("データパスが存在しません：{path}。"),
+    reason_data_path_not_directory: |path| format!("データパスはフォルダーではありません：{path}。"),
+    reason_create_dir_failed: |detail| format!("データディレクトリを作成できませんでした：{detail}。"),
+    reason_invalid_data_path: |detail| format!("無効なデータパス：{detail}。"),
+    reason_data_path_leading_dash: "無効なデータパス：パスは「-」で始められません。",
+    reason_data_path_invalid_chars: "無効なデータパス：パスに無効な文字が含まれています。",
+    reason_log_dir_failed: |detail| format!("ログディレクトリを作成できませんでした：{detail}。"),
+    reason_port_in_use: |port| format!("ポート {port} はすでに使用されています。"),
+    reason_invalid_bind_host: |host| format!("無効なホストです：{host}。"),
+    reason_binary_not_found: |path| format!("RustFS バイナリが見つかりません：{path}。"),
+    reason_binary_exec: |detail| format!("RustFS バイナリを実行できませんでした：{detail}。"),
+    reason_exit_code: |code| format!("RustFS が終了しました（終了コード：{code}）。"),
+    reason_checksum_mismatch: |asset, expected, actual| {
+        format!("{asset} のチェックサムが一致しません（期待値：{expected}、実際：{actual}）。")
+    },
+    reason_network_failed: |detail| format!("ネットワークリクエストに失敗しました：{detail}。"),
+    reason_asset_not_found: |asset| format!("リリースアセットが見つかりません：{asset}。"),
 
     fix_launch_default: "データパスとポートを確認してから、もう一度起動してください。",
     fix_stop_default: "もう一度「RustFS を停止」を押してください。サービスが動き続ける場合は、トレイメニューからランチャーを終了してください。",
