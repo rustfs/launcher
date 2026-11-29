@@ -22,7 +22,7 @@ keine Konfigurationsdatei zu bearbeiten.
   Port `9000`.
 - Nach dem Start die lauschende Adresse und die aktuellen Schlüssel kopieren. Die Protokolle bleiben verborgen,
   bis Sie sie öffnen.
-- RustFS jederzeit starten und stoppen. Der Launcher bleibt im Infobereich, während der Server arbeitet.
+- RustFS jederzeit starten und stoppen. Das Schließen des Fensters beendet den Launcher und stoppt RustFS.
 - Den Launcher – und das darin enthaltene RustFS – aus der Anwendung heraus aktualisieren.
 
 ## Herunterladen
@@ -192,9 +192,12 @@ In der Konsole melden Sie sich mit demselben Access Key und Secret Key an.
 
 **Stop RustFS** fährt den Server herunter und bringt den Pfad und **Launch RustFS** zurück.
 
-Das Schließen des Fensters beendet nichts: Der Launcher versteckt sich im Infobereich, RustFS läuft weiter. Ein
-Klick auf das Symbol holt das Fenster zurück; über die rechte Maustaste und **Quit** stoppen Sie den Server und
-beenden die Anwendung.
+Das Schließen des Fensters beendet den Launcher. Läuft RustFS, wird es dabei gestoppt, und der Prozess endet.
+Ein erneuter Start erzeugt einen neuen Prozess.
+
+Solange der Launcher geöffnet ist, heißt das Symbol im Infobereich **RustFS Launcher**. Ein Klick blendet das
+Fenster aus oder ein. Über die rechte Maustaste bringt **Show** das Fenster zurück; **Quit** stoppt RustFS und
+beendet die Anwendung — dasselbe Ergebnis wie das Schließen des Fensters.
 
 ### 9. Deinstallieren
 
@@ -215,8 +218,9 @@ mehr brauchen.
    open "/Applications/RustFS Launcher.app"
    ```
 
-3. Danach gilt alles aus den Schritten 4 bis 8. Ein Klick auf das Dock-Symbol holt das Fenster zurück, nachdem
-   Sie es geschlossen haben.
+3. Danach gilt alles aus den Schritten 4 bis 8. Das Schließen des Fensters beendet die App auch unter macOS.
+   Das Dock-Symbol holt das Fenster nur zurück, solange der Launcher noch läuft, etwa nachdem ein Klick auf das
+   Infobereich-Symbol es ausgeblendet hat.
 
 ## Ein Rundgang durch das Fenster
 
@@ -301,8 +305,9 @@ anderen Reiter, App Logs.
 **Der Browser zeigt XML wie `AccessDenied`** – das ist die S3-API, die einem Browser antwortet; es ist nichts
 kaputt. Für eine Weboberfläche nehmen Sie **Open Console**, die lauschende Adresse gehört in einen S3-Client.
 
-**Das Fenster ist verschwunden** – Schließen versteckt es nur. Benutzen Sie das Symbol im Infobereich unter
-Windows oder das Dock-Symbol unter macOS.
+**Das Fenster ist verschwunden** – Schließen beendet den Launcher. Starten Sie die App erneut über das
+Startmenü oder Programme. Hat ein Klick auf das Symbol das Fenster nur ausgeblendet, klicken Sie im
+Infobereich auf **RustFS Launcher** oder wählen Sie per Rechtsklick **Show**.
 
 **macOS meldet, die App „kann nicht geöffnet werden“** – klicken Sie die App mit der rechten Maustaste an, wählen
 Sie **Öffnen** und bestätigen Sie. Der `xattr`-Befehl im macOS-Abschnitt ist eine optionale Alternative.

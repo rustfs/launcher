@@ -21,8 +21,7 @@ de configuration à modifier.
   cette machine et le port `9000`.
 - Copier l'adresse d'écoute et les clés en cours après le démarrage. Les journaux restent cachés tant que vous
   ne les ouvrez pas.
-- Démarrer et arrêter RustFS quand vous le voulez. Le launcher reste dans la zone de notification pendant que le
-  serveur travaille.
+- Démarrer et arrêter RustFS quand vous le voulez. Fermer la fenêtre quitte le launcher et arrête RustFS.
 - Mettre à jour le launcher — et le RustFS qu'il embarque — depuis l'application elle-même.
 
 ## Téléchargement
@@ -192,9 +191,12 @@ Dans la console, connectez-vous avec ces mêmes access key et secret key.
 
 **Stop RustFS** arrête le serveur et ramène le chemin et **Launch RustFS**.
 
-Fermer la fenêtre n'arrête rien : le launcher se cache dans la zone de notification et RustFS continue de
-servir. Cliquez sur l'icône pour revenir à la fenêtre, ou faites un clic droit puis **Quit** pour arrêter le
-serveur et quitter l'application.
+Fermer la fenêtre quitte le launcher. Si RustFS tourne, il est arrêté avant que le processus se termine.
+Relancer l'application crée un nouveau processus.
+
+Tant que le launcher est ouvert, l'icône de la zone de notification s'appelle **RustFS Launcher**. Un clic
+masque ou affiche la fenêtre. Un clic droit puis **Show** ramène la fenêtre ; **Quit** arrête RustFS et
+quitte — le même résultat que fermer la fenêtre.
 
 ### 9. Désinstaller
 
@@ -214,8 +216,9 @@ vous-même si vous n'en avez plus besoin.
    open "/Applications/RustFS Launcher.app"
    ```
 
-3. Ensuite, tout se passe comme aux étapes 4 à 8. Un clic sur l'icône du Dock ramène la fenêtre après que vous
-   l'avez fermée.
+3. Ensuite, tout se passe comme aux étapes 4 à 8. Fermer la fenêtre quitte aussi l'application sous macOS.
+   L'icône du Dock ne ramène la fenêtre que tant que le launcher tourne encore, par exemple après un clic sur
+   l'icône de la zone de notification.
 
 ## Visite guidée de la fenêtre
 
@@ -298,8 +301,9 @@ Logs, montre ce que fait le launcher.
 cassé. Pour une interface web, passez par **Open Console** ; l'adresse d'écoute, elle, est faite pour un
 client S3.
 
-**La fenêtre a disparu** — la fermer ne fait que la masquer. Utilisez l'icône de la zone de notification sous
-Windows, ou celle du Dock sous macOS.
+**La fenêtre a disparu** — la fermer quitte le launcher. Rouvrez l'application depuis le menu Démarrer ou
+Applications. Si un clic sur l'icône l'a seulement masquée, cliquez sur **RustFS Launcher** dans la zone de
+notification, ou faites un clic droit et choisissez **Show**.
 
 **macOS dit que l'application « ne peut pas être ouverte »** — faites un clic droit sur l'application, choisissez
 **Ouvrir**, puis confirmez. La commande `xattr` de la section macOS est une alternative facultative.
