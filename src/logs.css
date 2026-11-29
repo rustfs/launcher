@@ -21,22 +21,28 @@
 
 .log-header {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 14px;
-  padding: 14px 16px;
+  gap: 10px 12px;
+  padding: 12px 14px;
   border-bottom: 1px solid var(--border);
   background: var(--card);
 }
 
 .log-tabs {
   display: inline-flex;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
   gap: 8px;
   border-radius: var(--radius);
   background: transparent;
 }
 
 .log-tab {
+  padding: 0 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
   border: 1px solid transparent;
   border-radius: var(--radius);
   background: transparent;
@@ -57,6 +63,8 @@
 .log-actions {
   display: flex;
   align-items: center;
+  margin-inline-start: auto;
+  flex-shrink: 0;
   gap: 12px;
 }
 
@@ -64,10 +72,18 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  white-space: nowrap;
+  flex-shrink: 0;
   color: var(--subtle);
   font-family: var(--font-sans);
   font-size: 14px;
   font-weight: 400;
+}
+
+.clear-btn {
+  padding: 0 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .clear-btn:hover {
@@ -137,6 +153,8 @@
   }
 
   .log-actions {
+    margin-inline-start: 0;
+    width: 100%;
     justify-content: space-between;
   }
 

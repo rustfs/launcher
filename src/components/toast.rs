@@ -1,18 +1,21 @@
 use crate::i18n::use_i18n;
 use leptos::prelude::*;
 
-#[derive(Clone, PartialEq, Copy)]
+#[derive(Clone, PartialEq, Eq, Copy, Debug)]
 pub enum ToastType {
     Success,
     Error,
     Info,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ToastMessage {
     pub message: String,
     pub toast_type: ToastType,
     pub id: u64,
+    /// Transient in-flight status (e.g. "Launching RustFS...", "Stopping RustFS...")
+    /// that must be dismissed as soon as the operation completes or another toast arrives.
+    pub in_flight: bool,
 }
 
 #[component]

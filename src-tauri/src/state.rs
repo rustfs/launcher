@@ -14,6 +14,15 @@ pub static APP_HANDLE: Mutex<Option<AppHandle>> = Mutex::new(None);
 pub static RUSTFS_PROCESS: Mutex<Option<Child>> = Mutex::new(None);
 
 static MONITOR_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static STOP_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn stop_generation() -> u64 {
+    STOP_GENERATION.load(Ordering::SeqCst)
+}
+
+pub(crate) fn kill_unregistered_child(process: &mut Child) {
+    kill_child(process);
+}
 
 fn ansi_regex() -> &'static Regex {
     static REGEX: OnceLock<Regex> = OnceLock::new();
@@ -213,18 +222,42 @@ fn kill_child(process: &mut Child) {
     }
 }
 
-pub fn set_rustfs_process(process: Child) {
+/// Atomically registers a newly launched child process unless a stop/quit
+/// arrived after `expected_stop_generation` was captured. Returns `false` and
+/// terminates `process` immediately when a concurrent stop won the race.
+pub fn register_rustfs_process(process: Child, expected_stop_generation: u64) -> bool {
     let pid = process.id();
-    let generation = MONITOR_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-
-    {
+    let outcome = {
         let mut process_guard = acquire(&RUSTFS_PROCESS);
-        if let Some(mut previous) = process_guard.take() {
-            add_app_log("Replacing an existing RustFS process".to_string());
-            kill_child(&mut previous);
+        if STOP_GENERATION.load(Ordering::SeqCst) != expected_stop_generation {
+            Err(process)
+        } else {
+            let prev = process_guard.take();
+            *process_guard = Some(process);
+            Ok(prev)
         }
-        *process_guard = Some(process);
+    };
+    match outcome {
+        Ok(previous) => {
+            return_registered_monitor(pid, previous);
+            true
+        }
+        Err(mut canceled) => {
+            add_app_log(format!(
+                "Stop requested while RustFS (PID {pid}) was starting; terminating child"
+            ));
+            kill_child(&mut canceled);
+            false
+        }
     }
+}
+
+fn return_registered_monitor(pid: u32, previous: Option<Child>) {
+    if let Some(mut previous) = previous {
+        add_app_log("Replacing an existing RustFS process".to_string());
+        kill_child(&mut previous);
+    }
+    let generation = MONITOR_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
 
     add_app_log(format!("RustFS process registered with PID: {pid}"));
 
@@ -271,8 +304,9 @@ pub fn set_rustfs_process(process: Child) {
 
 pub fn terminate_rustfs_process() {
     MONITOR_GENERATION.fetch_add(1, Ordering::SeqCst);
-    let mut process_guard = acquire(&RUSTFS_PROCESS);
-    if let Some(mut process) = process_guard.take() {
+    STOP_GENERATION.fetch_add(1, Ordering::SeqCst);
+    let process = acquire(&RUSTFS_PROCESS).take();
+    if let Some(mut process) = process {
         kill_child(&mut process);
     } else {
         add_app_log("No RustFS process to terminate".to_string());

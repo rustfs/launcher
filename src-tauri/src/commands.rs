@@ -82,7 +82,9 @@ pub async fn launch_rustfs(config: RustFsConfig) -> Result<CommandResponse> {
 
 #[tauri::command]
 pub async fn stop_rustfs() -> Result<CommandResponse> {
-    state::terminate_rustfs_process();
+    async_runtime::spawn_blocking(state::terminate_rustfs_process)
+        .await
+        .map_err(|err| Error::Io(IoError::other(err.to_string())))?;
     Ok(CommandResponse {
         success: true,
         message: "RustFS process terminated".to_string(),
@@ -93,6 +95,30 @@ pub async fn stop_rustfs() -> Result<CommandResponse> {
 pub async fn validate_config(config: RustFsConfig) -> Result<bool> {
     process::validate_config_for_launch(&config)?;
     Ok(true)
+}
+
+#[tauri::command]
+pub async fn check_missing_data_directories(config: RustFsConfig) -> Result<Vec<String>> {
+    let config = without_caller_binary(config);
+    let handle =
+        async_runtime::spawn_blocking(move || process::check_missing_data_directories(&config));
+    handle.await.map_err(|err| {
+        let io_error = IoError::other(err.to_string());
+        Error::Io(io_error)
+    })?
+}
+
+#[tauri::command]
+pub async fn create_data_directory(path: String) -> Result<CommandResponse> {
+    let handle = async_runtime::spawn_blocking(move || process::create_data_directory(&path));
+    let created = handle.await.map_err(|err| {
+        let io_error = IoError::other(err.to_string());
+        Error::Io(io_error)
+    })??;
+    Ok(CommandResponse {
+        success: true,
+        message: format!("Created data directory: {}", created.display()),
+    })
 }
 
 #[tauri::command]

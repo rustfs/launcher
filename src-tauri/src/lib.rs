@@ -119,6 +119,8 @@ pub fn run() {
             commands::launch_rustfs,
             commands::stop_rustfs,
             commands::validate_config,
+            commands::check_missing_data_directories,
+            commands::create_data_directory,
             commands::get_app_logs,
             commands::get_rustfs_logs,
             commands::diagnose_rustfs_binary,

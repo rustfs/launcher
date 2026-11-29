@@ -277,11 +277,11 @@ jobs:
             --clobber
           bash scripts/verify-rustfs-checksum.sh SHA256SUMS "${{ steps.rustfs_asset.outputs.asset }}"
           unzip -q "${{ steps.rustfs_asset.outputs.asset }}" -d rustfs-temp
-          if [ -f rustfs-temp/rustfs ]; then
-            cp rustfs-temp/rustfs "${{ steps.rustfs_asset.outputs.dest }}"
+          if extracted_bin=$(bash scripts/find-extracted-rustfs.sh rustfs-temp); then
+            cp "$extracted_bin" "${{ steps.rustfs_asset.outputs.dest }}"
           else
             echo "❌ rustfs binary missing from ${{ steps.rustfs_asset.outputs.asset }}"
-            ls -la rustfs-temp
+            find rustfs-temp -maxdepth 3 -ls
             exit 1
           fi
           chmod +x "${{ steps.rustfs_asset.outputs.dest }}"
@@ -302,13 +302,14 @@ jobs:
           bash scripts/verify-rustfs-checksum.sh SHA256SUMS $AssetName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Expand-Archive -Path $AssetName -DestinationPath "rustfs-temp" -Force
-          if (Test-Path "rustfs-temp\rustfs.exe") {
-            Copy-Item "rustfs-temp\rustfs.exe" -Destination $Dest
-          } elseif (Test-Path "rustfs-temp\rustfs") {
-            Copy-Item "rustfs-temp\rustfs" -Destination $Dest
+          $Extracted = Get-ChildItem -LiteralPath "rustfs-temp" -Recurse -File |
+            Where-Object { $_.Name -ieq "rustfs.exe" -or $_.Name -ieq "rustfs" } |
+            Select-Object -First 1
+          if ($Extracted) {
+            Copy-Item -LiteralPath $Extracted.FullName -Destination $Dest -Force
           } else {
             Write-Error "rustfs binary missing from $AssetName"
-            Get-ChildItem rustfs-temp
+            Get-ChildItem -LiteralPath "rustfs-temp" -Recurse
             exit 1
           }
           Remove-Item -Recurse -Force rustfs-temp, $AssetName, SHA256SUMS

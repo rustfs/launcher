@@ -232,9 +232,11 @@ pub async fn check() -> Result<RustFsUpdateInfo> {
     let platform = Platform::detect()?;
     let current = binaries::effective_version();
     let feed = resolve_latest().await?;
-    let manifest = fetch_text(&asset_url(&feed.tag, CHECKSUM_FILE), REQUEST_TIMEOUT)
-        .await
-        .ok();
+    let manifest = match fetch_text(&asset_url(&feed.tag, CHECKSUM_FILE), REQUEST_TIMEOUT).await {
+        Ok(body) => Some(body),
+        Err(Error::AssetNotFound(_)) => None,
+        Err(error) => return Err(error),
+    };
     let info = evaluate_update(
         platform,
         &current,
