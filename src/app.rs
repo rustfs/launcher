@@ -3,7 +3,7 @@ use crate::components::log_viewer::LogViewer;
 use crate::components::toast::{Toast, ToastMessage, ToastType};
 use crate::helpers::{
     capture_endpoint, control_class, display_host, first_screen_state, logs_open_by_default,
-    operation_failure, progress_percent, reachability_note, rustfs_idle_message,
+    operation_failure, probe_target_host, progress_percent, reachability_note, rustfs_idle_message,
     settings_control_class, should_open_console_after_launch, status_poll_is_current,
     ActiveEndpoint, ControlWeight, OperationKind,
 };
@@ -11,7 +11,7 @@ use crate::i18n::{provide_i18n, Lang};
 use crate::types::{
     AppVersionInfo, CommandResponse, LogEntry, LogType, RuntimeStatus, RustFsConfig,
     RustFsUpdateInfo, UpdateInfo, APP_LOG_CAPACITY, DEFAULT_API_PORT, DEFAULT_CONSOLE_PORT,
-    DEFAULT_HOST, RUSTFS_LOG_CAPACITY,
+    RUSTFS_LOG_CAPACITY,
 };
 use leptos::ev::SubmitEvent;
 use leptos::prelude::*;
@@ -253,6 +253,16 @@ fn focus_later(focus: impl Fn() + 'static) {
     });
 }
 
+async fn sleep_ms(ms: i32) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+}
+
 fn current_status_generation() -> u64 {
     STATUS_GENERATION.load(Ordering::SeqCst)
 }
@@ -297,7 +307,7 @@ fn sync_runtime_status(
         }
 
         let current = config.get_untracked();
-        let host = current.host.unwrap_or_else(|| DEFAULT_HOST.to_string());
+        let host = probe_target_host(current.host.as_deref());
         let port = current.port.unwrap_or(DEFAULT_API_PORT);
 
         let status_args = js_sys::Object::new();
@@ -512,6 +522,13 @@ pub fn App() -> impl IntoView {
     });
 
     Effect::new(move |_| {
+        let current = config.get();
+        let _ = (&current.host, current.port);
+        if is_tauri() && !can_stop.get_untracked() && !action_busy.get_untracked() {
+            sync_runtime_status(config, set_is_running, set_can_stop, set_service_status);
+        }
+    });
+    Effect::new(move |_| {
         if can_stop.get() && session.get().is_none() {
             let current = config.get();
             set_session.set(Some(capture_endpoint(
@@ -711,6 +728,43 @@ pub fn App() -> impl IntoView {
         });
     };
 
+    let open_console_when_ready = move |host: String, port: u16, url: String| {
+        if !is_tauri() {
+            return;
+        }
+        let host = host
+            .strip_prefix('[')
+            .and_then(|value| value.strip_suffix(']'))
+            .unwrap_or(&host)
+            .to_string();
+
+        spawn_local(async move {
+            for attempt in 0..15 {
+                if !can_stop.get_untracked() {
+                    return;
+                }
+                let check_args = js_sys::Object::new();
+                set_js_field(&check_args, "host", JsValue::from_str(&host));
+                set_js_field(&check_args, "port", port);
+                let ready = tauri_invoke("check_tcp_connection", check_args.into())
+                    .await
+                    .ok()
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                if ready {
+                    break;
+                }
+                if attempt + 1 < 15 {
+                    sleep_ms(200).await;
+                }
+            }
+            if !can_stop.get_untracked() {
+                return;
+            }
+            open_service_url(url);
+        });
+    };
+
     let launch_rustfs = move |ev: SubmitEvent| {
         ev.prevent_default();
         if action_busy.get_untracked() {
@@ -829,7 +883,11 @@ pub fn App() -> impl IntoView {
                                 // settings edits do not come through this path.
                                 if should_open_console_after_launch(true, launched.console_enabled)
                                 {
-                                    open_service_url(launched.console_url.clone());
+                                    open_console_when_ready(
+                                        launched.browser_host.clone(),
+                                        launched.console_port,
+                                        launched.console_url.clone(),
+                                    );
                                 }
                                 set_session.set(Some(launched));
                                 set_action_busy.set(false);
@@ -1151,6 +1209,12 @@ pub fn App() -> impl IntoView {
                                 set_rustfs_update_info.set(Some(info));
                             }
                         }
+                        invalidate_status_polls();
+                        set_is_running.set(false);
+                        set_can_stop.set(false);
+                        set_service_status.set(false);
+                        set_session.set(None);
+                        set_admin_open.set(false);
                         sync_runtime_status(
                             config,
                             set_is_running,

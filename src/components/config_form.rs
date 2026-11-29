@@ -70,23 +70,46 @@ fn parse_port_input(value: &str, error: FormError) -> Result<Option<u16>, FormEr
     Ok(Some(port))
 }
 
-fn validate_port_conflict(
-    config: &RustFsConfig,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ValidatedPorts {
     api_port: Option<u16>,
     console_port: Option<u16>,
-) -> Result<(), FormError> {
-    if !config.console_enable {
-        return Ok(());
+}
+
+fn evaluate_settings_ports(
+    api_input: &str,
+    console_input: &str,
+    console_enable: bool,
+) -> Result<ValidatedPorts, FormError> {
+    let api_port = parse_port_input(api_input, FormError::ApiPort)?;
+    let console_port = if console_enable {
+        parse_port_input(console_input, FormError::ConsolePort)?
+    } else {
+        parse_port_input(console_input, FormError::ConsolePort)
+            .ok()
+            .flatten()
+    };
+
+    if console_enable {
+        let effective_api = api_port.unwrap_or(DEFAULT_API_PORT);
+        let effective_console = console_port.unwrap_or(DEFAULT_CONSOLE_PORT);
+        if effective_api == effective_console {
+            return Err(FormError::PortConflict);
+        }
     }
 
-    let effective_api_port = api_port.unwrap_or(DEFAULT_API_PORT);
-    let effective_console_port = console_port.unwrap_or(DEFAULT_CONSOLE_PORT);
+    Ok(ValidatedPorts {
+        api_port,
+        console_port,
+    })
+}
 
-    if effective_api_port == effective_console_port {
-        return Err(FormError::PortConflict);
+fn normalize_credential_input(value: String) -> Option<String> {
+    if value.trim().is_empty() {
+        None
+    } else {
+        Some(value)
     }
-
-    Ok(())
 }
 
 #[component]
@@ -125,56 +148,50 @@ pub fn ConfigForm(
             .unwrap_or_default(),
     );
 
-    let clear_related_error = move |related: &[FormError]| {
-        set_settings_error.update(|error| {
-            if let Some(current) = error.as_ref() {
-                if related.contains(current) {
-                    *error = None;
-                }
+    let sync_ports_and_errors = move |api_raw: &str, console_raw: &str, console_enable: bool| {
+        match evaluate_settings_ports(api_raw, console_raw, console_enable) {
+            Ok(validated) => {
+                set_config.update(|c| {
+                    c.port = validated.api_port;
+                    if console_enable || validated.console_port.is_some() {
+                        c.console_port = validated.console_port;
+                    }
+                });
+                set_settings_error.set(None);
             }
-        });
+            Err(error) => {
+                // Keep previously saved valid ports in `config` rather than
+                // overwriting persisted settings with `None` on a typo.
+                if let Ok(valid_api) = parse_port_input(api_raw, FormError::ApiPort) {
+                    set_config.update(|c| c.port = valid_api);
+                }
+                if console_enable {
+                    if let Ok(valid_console) = parse_port_input(console_raw, FormError::ConsolePort)
+                    {
+                        set_config.update(|c| c.console_port = valid_console);
+                    }
+                }
+                set_settings_error.set(Some(error));
+            }
+        }
     };
 
     let validate_and_store_api_port = move |value: String| {
         set_port_input.set(value.clone());
-
-        match parse_port_input(&value, FormError::ApiPort) {
-            Ok(port) => {
-                let current = config.get_untracked();
-                set_config.update(|c| c.port = port);
-
-                match validate_port_conflict(&current, port, current.console_port) {
-                    Ok(()) => clear_related_error(&[FormError::ApiPort, FormError::PortConflict]),
-                    Err(error) => set_settings_error.set(Some(error)),
-                }
-            }
-            Err(error) => {
-                set_config.update(|c| c.port = None);
-                set_settings_error.set(Some(error));
-            }
-        }
+        sync_ports_and_errors(
+            &value,
+            &console_port_input.get_untracked(),
+            config.get_untracked().console_enable,
+        );
     };
 
     let validate_and_store_console_port = move |value: String| {
         set_console_port_input.set(value.clone());
-
-        match parse_port_input(&value, FormError::ConsolePort) {
-            Ok(console_port) => {
-                let current = config.get_untracked();
-                set_config.update(|c| c.console_port = console_port);
-
-                match validate_port_conflict(&current, current.port, console_port) {
-                    Ok(()) => {
-                        clear_related_error(&[FormError::ConsolePort, FormError::PortConflict])
-                    }
-                    Err(error) => set_settings_error.set(Some(error)),
-                }
-            }
-            Err(error) => {
-                set_config.update(|c| c.console_port = None);
-                set_settings_error.set(Some(error));
-            }
-        }
+        sync_ports_and_errors(
+            &port_input.get_untracked(),
+            &value,
+            config.get_untracked().console_enable,
+        );
     };
 
     Effect::new(move |_| {
@@ -207,6 +224,7 @@ pub fn ConfigForm(
                                     if let Some(first_path) =
                                         extract_dropped_paths(&payload).into_iter().next()
                                     {
+                                        clear_action_failure.run(());
                                         set_config.update(|c| c.data_path = first_path);
                                     }
                                 }
@@ -283,6 +301,7 @@ pub fn ConfigForm(
 
             if let Some(result) = open(options).await.as_string() {
                 if !result.is_empty() {
+                    clear_action_failure.run(());
                     set_config.update(|c| c.data_path = result);
                 }
             }
@@ -300,8 +319,12 @@ pub fn ConfigForm(
             return;
         }
 
-        let port = match parse_port_input(&port_input.get(), FormError::ApiPort) {
-            Ok(port) => port,
+        let validated = match evaluate_settings_ports(
+            &port_input.get(),
+            &console_port_input.get(),
+            current_config.console_enable,
+        ) {
+            Ok(validated) => validated,
             Err(error) => {
                 set_settings_error.set(Some(error));
                 set_settings_open.set(true);
@@ -309,28 +332,11 @@ pub fn ConfigForm(
             }
         };
 
-        let console_port = if current_config.console_enable {
-            match parse_port_input(&console_port_input.get(), FormError::ConsolePort) {
-                Ok(console_port) => console_port,
-                Err(error) => {
-                    set_settings_error.set(Some(error));
-                    set_settings_open.set(true);
-                    return;
-                }
-            }
-        } else {
-            current_config.console_port
-        };
-
-        if let Err(error) = validate_port_conflict(&current_config, port, console_port) {
-            set_settings_error.set(Some(error));
-            set_settings_open.set(true);
-            return;
-        }
-
         set_config.update(|c| {
-            c.port = port;
-            c.console_port = console_port;
+            c.port = validated.api_port;
+            if current_config.console_enable {
+                c.console_port = validated.console_port;
+            }
         });
 
         on_launch.run(ev);
@@ -371,6 +377,7 @@ pub fn ConfigForm(
                             disabled=move || action_busy.get()
                             on:input=move |ev| {
                                 let value = event_target_value(&ev);
+                                clear_action_failure.run(());
                                 set_config.update(|c| c.data_path = value);
                             }
                         />
@@ -451,10 +458,12 @@ pub fn ConfigForm(
                             <label for="port">{move || i18n.t().api_port}</label>
                             <input
                                 id="port"
-                                type="number"
+                                type="text"
+                                inputmode="numeric"
+                                dir="ltr"
+                                spellcheck="false"
+                                autocomplete="off"
                                 placeholder="9000"
-                                min="1"
-                                max="65535"
                                 prop:value=move || port_input.get()
                                 on:input=move |ev| validate_and_store_api_port(event_target_value(&ev))
                             />
@@ -473,14 +482,18 @@ pub fn ConfigForm(
                                         c.console_port = Some(DEFAULT_CONSOLE_PORT);
                                     }
                                 });
-                                if checked {
+                                if checked && console_port_input.get_untracked().trim().is_empty() {
                                     let current_console_port = config
                                         .get_untracked()
                                         .console_port
                                         .unwrap_or(DEFAULT_CONSOLE_PORT);
                                     set_console_port_input.set(current_console_port.to_string());
                                 }
-                                set_settings_error.set(None);
+                                sync_ports_and_errors(
+                                    &port_input.get_untracked(),
+                                    &console_port_input.get_untracked(),
+                                    checked,
+                                );
                             }
                         />
                         <span>{move || i18n.t().console}</span>
@@ -490,10 +503,12 @@ pub fn ConfigForm(
                             <label for="console-port">{move || i18n.t().console_port}</label>
                             <input
                                 id="console-port"
-                                type="number"
+                                type="text"
+                                inputmode="numeric"
+                                dir="ltr"
+                                spellcheck="false"
+                                autocomplete="off"
                                 placeholder="9001"
-                                min="1"
-                                max="65535"
                                 prop:value=move || console_port_input.get()
                                 on:input=move |ev| validate_and_store_console_port(event_target_value(&ev))
                             />
@@ -551,8 +566,7 @@ pub fn ConfigForm(
                             prop:value=move || config.get().access_key.unwrap_or_default()
                             on:input=move |ev| {
                                 let value = event_target_value(&ev);
-                                let access_key = if value.is_empty() { None } else { Some(value) };
-                                set_config.update(|c| c.access_key = access_key);
+                                set_config.update(|c| c.access_key = normalize_credential_input(value));
                             }
                         />
                     </div>
@@ -568,13 +582,88 @@ pub fn ConfigForm(
                             prop:value=move || config.get().secret_key.unwrap_or_default()
                             on:input=move |ev| {
                                 let value = event_target_value(&ev);
-                                let secret_key = if value.is_empty() { None } else { Some(value) };
-                                set_config.update(|c| c.secret_key = secret_key);
+                                set_config.update(|c| c.secret_key = normalize_credential_input(value));
                             }
                         />
                     </div>
                 </div>
             </div>
         </Show>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{evaluate_settings_ports, normalize_credential_input, FormError, ValidatedPorts};
+
+    #[test]
+    fn non_numeric_and_out_of_range_ports_are_rejected_without_falling_back() {
+        assert_eq!(
+            evaluate_settings_ports("abc", "9001", true),
+            Err(FormError::ApiPort)
+        );
+        assert_eq!(
+            evaluate_settings_ports("9000a", "9001", true),
+            Err(FormError::ApiPort)
+        );
+        assert_eq!(
+            evaluate_settings_ports("0", "9001", true),
+            Err(FormError::ApiPort)
+        );
+        assert_eq!(
+            evaluate_settings_ports("99999", "9001", true),
+            Err(FormError::ApiPort)
+        );
+        assert_eq!(
+            evaluate_settings_ports("9000", "1e4", true),
+            Err(FormError::ConsolePort)
+        );
+    }
+
+    #[test]
+    fn toggling_console_preserves_api_port_errors_and_rechecks_port_conflict() {
+        // Disabling console must not clear an invalid API port error.
+        assert_eq!(
+            evaluate_settings_ports("99999", "9001", false),
+            Err(FormError::ApiPort)
+        );
+
+        // API port 9001 is valid while console is off, and immediately conflicts when console turns back on.
+        assert_eq!(
+            evaluate_settings_ports("9001", "9001", false),
+            Ok(ValidatedPorts {
+                api_port: Some(9001),
+                console_port: Some(9001),
+            })
+        );
+        assert_eq!(
+            evaluate_settings_ports("9001", "9001", true),
+            Err(FormError::PortConflict)
+        );
+        assert_eq!(
+            evaluate_settings_ports("9001", "", true),
+            Err(FormError::PortConflict),
+            "blank console port defaults to 9001 and must conflict with API port 9001"
+        );
+    }
+
+    #[test]
+    fn whitespace_only_credentials_normalize_to_none_and_port_inputs_use_text_numeric() {
+        assert_eq!(normalize_credential_input(String::new()), None);
+        assert_eq!(normalize_credential_input("   ".into()), None);
+        assert_eq!(
+            normalize_credential_input("my-secret".into()).as_deref(),
+            Some("my-secret")
+        );
+
+        let src = include_str!("config_form.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        assert!(
+            !src.contains(r#"type="number""#),
+            "port inputs must use text + inputmode=numeric so WebView does not coerce badInput to empty string"
+        );
+        assert!(src.contains(r#"inputmode="numeric""#));
     }
 }
