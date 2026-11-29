@@ -1,4 +1,5 @@
 use crate::components::config_form::ConfigForm;
+use crate::components::language_menu::LanguageMenu;
 use crate::components::log_viewer::LogViewer;
 use crate::components::toast::{Toast, ToastMessage, ToastType};
 use crate::helpers::{
@@ -9,7 +10,7 @@ use crate::helpers::{
     ActiveEndpoint, ControlWeight, LaunchPreflightDecision, ListenerDismiss, ListenerRefresh,
     MissingDirConfirmation, OperationKind,
 };
-use crate::i18n::{provide_i18n, Lang};
+use crate::i18n::provide_i18n;
 use crate::types::{
     AppVersionInfo, CommandResponse, LogEntry, LogType, RuntimeStatus, RustFsConfig,
     RustFsUpdateInfo, UpdateInfo, APP_LOG_CAPACITY, DEFAULT_API_PORT, DEFAULT_CONSOLE_PORT,
@@ -1547,25 +1548,7 @@ pub fn App() -> impl IntoView {
                     }}
                 </p>
                 <div class="header-tools">
-                    <div class="lang-switch" role="group" aria-label=move || i18n.t().language>
-                        {Lang::ALL
-                            .into_iter()
-                            .map(|lang| view! {
-                                <button
-                                    type="button"
-                                    class="lang-option"
-                                    class:active=move || i18n.lang() == lang
-                                    aria-pressed=move || (i18n.lang() == lang).to_string()
-                                    lang=lang.code()
-                                    title=lang.full_name()
-                                    aria-label=lang.full_name()
-                                    on:click=move |_| i18n.set(lang)
-                                >
-                                    {lang.native_name()}
-                                </button>
-                            })
-                            .collect_view()}
-                    </div>
+                    <LanguageMenu />
                     <button
                         type="button"
                         class=settings_control_class()

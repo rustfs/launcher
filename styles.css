@@ -182,6 +182,8 @@ button {
 .header.hero-card {
   grid-column: 1 / -1;
   grid-row: 1;
+  position: relative;
+  z-index: 3;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -243,40 +245,96 @@ button {
   flex-shrink: 0;
 }
 
-.lang-switch {
-  display: inline-flex;
-  height: 32px;
-  border: 1px solid var(--strong);
-  border-radius: var(--radius);
-  background: var(--card);
+.lang-menu {
+  position: relative;
 }
 
-.lang-option {
-  min-width: 32px;
-  padding: 0 8px;
-  border: none;
-  border-radius: var(--radius);
+.lang-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
   background: transparent;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 1;
-  cursor: pointer;
 }
 
-.lang-option:hover {
-  color: var(--foreground);
+.lang-menu-backdrop[hidden] {
+  display: none;
+}
+
+.lang-menu > .icon-button {
+  position: relative;
+  z-index: 5;
+}
+
+.lang-menu > .icon-button[aria-expanded="true"] {
+  border-color: var(--foreground);
   background: var(--surface);
 }
 
-.lang-option.active {
+.lang-menu-panel {
+  position: absolute;
+  z-index: 4;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-end: 0;
+  width: max-content;
+  min-width: 220px;
+  max-width: min(280px, calc(100vw - 32px));
+  max-height: min(560px, calc(100vh - 96px));
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  box-shadow: var(--shadow-overlay);
+}
+
+.lang-menu-panel[hidden] {
+  display: none;
+}
+
+.lang-menu-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.3;
+  text-align: start;
+  cursor: pointer;
+}
+
+.lang-menu-option:hover {
+  background: var(--surface);
+}
+
+.lang-menu-option[aria-checked="true"],
+.lang-menu-option[aria-checked="true"]:hover {
   background: var(--selection);
   color: var(--primary-hover);
   font-weight: 600;
 }
 
-.lang-option:focus-visible {
+.lang-menu-option:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
+}
+
+.lang-menu-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
 }
 
 .workspace {

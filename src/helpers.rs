@@ -1205,6 +1205,10 @@ mod tests {
         assert!(css.contains(".button-destructive"));
         assert!(css.contains(".icon-button"));
         assert!(css.contains("inset-inline-end"));
+        assert!(css.contains(".lang-menu"));
+        assert!(css.contains("inset-inline-end: 0"));
+        assert!(!css.contains(".lang-switch"));
+        assert!(!css.contains(".lang-option {"));
         assert!(
             !css.contains("999px"),
             "pill radii are not part of this screen"
@@ -1491,6 +1495,15 @@ mod tests {
         // Log header wraps cleanly between tab group and actions, keeping each tab/control nowrap.
         assert!(logs.contains("flex-wrap: wrap"));
         assert!(logs.contains("white-space: nowrap"));
+
+        let menu = include_str!("components/language_menu.rs");
+        assert!(app.contains("<LanguageMenu"));
+        assert!(!app.contains("lang-switch"));
+        assert!(!app.contains("class=\"lang-option\""));
+        assert!(menu.contains("role=\"menu\""));
+        assert!(menu.contains("menuitemradio"));
+        assert!(menu.contains("M12 3.75a8.25 8.25 0 1 0 0 16.5"));
+        assert!(menu.contains("stroke-linecap=\"square\""));
 
         // Stopping collapses open logs.
         assert!(app.contains("set_logs_open.set(false)"));
