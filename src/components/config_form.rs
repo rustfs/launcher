@@ -103,6 +103,7 @@ pub fn ConfigForm(
     #[prop(into)] on_dismiss_settings: Callback<()>,
     #[prop(into)] admin_open: Signal<bool>,
     #[prop(into)] on_dismiss_admin: Callback<()>,
+    #[prop(into)] settings_updates: ViewFn,
     host_input_ref: NodeRef<leptos::html::Input>,
     access_key_input_ref: NodeRef<leptos::html::Input>,
 ) -> impl IntoView {
@@ -408,7 +409,7 @@ pub fn ConfigForm(
             <div class="overlay-layer">
                 <div class="overlay-backdrop" on:click=move |_| on_dismiss_settings.run(())></div>
                 <div
-                    class="overlay-panel"
+                    class="overlay-panel overlay-panel-settings"
                     role="dialog"
                     aria-modal="true"
                     aria-labelledby="settings-title"
@@ -509,6 +510,7 @@ pub fn ConfigForm(
                             }
                         })
                     }}
+                    {settings_updates.run()}
                 </div>
             </div>
         </Show>
