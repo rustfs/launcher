@@ -166,6 +166,45 @@ pub enum LaunchPreflightDecision {
     ConfirmCreate(MissingDirConfirmation),
 }
 
+/// One slice of a directory path for the missing-directory list.
+///
+/// `text` is copied from the original path. `break_after` is true when that
+/// slice ends in `\` or `/`, which is where the list may wrap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathWrapRun {
+    pub text: String,
+    pub break_after: bool,
+}
+
+/// Split `path` so the missing-directory list can wrap at separators.
+///
+/// A Windows `\` is not a Unicode line-break opportunity, and `-` is, so
+/// deleting `word-break: break-all` (or inserting a break only after `\`)
+/// still splits names such as `rustfs-accept-e9aa46f-quoted-missing` at a
+/// hyphen. Each run is one folder or file name, spaces and hyphens included,
+/// plus its trailing separator when it has one. The pieces concatenate back
+/// to `path`.
+pub fn path_wrap_runs(path: &str) -> Vec<PathWrapRun> {
+    let mut runs = Vec::new();
+    let mut current = String::new();
+    for ch in path.chars() {
+        current.push(ch);
+        if ch == '\\' || ch == '/' {
+            runs.push(PathWrapRun {
+                text: std::mem::take(&mut current),
+                break_after: true,
+            });
+        }
+    }
+    if !current.is_empty() {
+        runs.push(PathWrapRun {
+            text: current,
+            break_after: false,
+        });
+    }
+    runs
+}
+
 /// Decides whether Launch can proceed immediately or must first list missing
 /// directories and ask the user to confirm creating them.
 pub fn launch_preflight_decision(
@@ -840,10 +879,11 @@ mod tests {
         capture_endpoint, control_class, credential_in_use, dismiss_toast_message, display_host,
         endpoint_is_on_lan, external_listener_visible, first_screen_state,
         launch_preflight_decision, listening_address, logs_open_by_default, normalize_saved_host,
-        operation_failure, primary_action, progress_percent, push_toast_message, reachability_note,
-        rustfs_idle_message, settings_control_class, should_open_console_after_launch,
-        status_poll_is_current, ControlWeight, LaunchPreflightDecision, ListenerDismiss,
-        ListenerRefresh, MissingDirConfirmation, OperationKind, ScreenPhase,
+        operation_failure, path_wrap_runs, primary_action, progress_percent, push_toast_message,
+        reachability_note, rustfs_idle_message, settings_control_class,
+        should_open_console_after_launch, status_poll_is_current, ControlWeight,
+        LaunchPreflightDecision, ListenerDismiss, ListenerRefresh, MissingDirConfirmation,
+        OperationKind, ScreenPhase,
     };
     use crate::components::toast::{ToastMessage, ToastType};
     use crate::i18n::{ActionLabel, Lang, EN};
@@ -1665,6 +1705,127 @@ mod tests {
         assert!(
             !updates_slot.contains("ControlWeight::Primary"),
             "the one-line label must stay an outline button"
+        );
+    }
+
+    fn css_block<'a>(css: &'a str, selector: &str) -> &'a str {
+        let needle = format!("{selector} {{");
+        let start = css
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        let end = css[start..]
+            .find('}')
+            .map(|offset| start + offset)
+            .unwrap_or_else(|| panic!("{selector} does not close"));
+        &css[start..end]
+    }
+
+    #[test]
+    fn missing_directory_paths_wrap_at_separators_not_inside_names() {
+        let quoted = r"C:\Users\kaiwe\AppData\Local\Temp\rustfs-accept-e9aa46f-quoted-missing";
+        let quoted_runs = path_wrap_runs(quoted);
+        assert_eq!(
+            quoted_runs
+                .iter()
+                .map(|run| run.text.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                r"C:\",
+                r"Users\",
+                r"kaiwe\",
+                r"AppData\",
+                r"Local\",
+                r"Temp\",
+                "rustfs-accept-e9aa46f-quoted-missing",
+            ]
+        );
+        assert!(quoted_runs.iter().take(6).all(|run| run.break_after));
+        assert!(!quoted_runs.last().unwrap().break_after);
+
+        let cancel = path_wrap_runs(
+            r"C:\Users\kaiwe\AppData\Local\Temp\rustfs-accept-e9aa46f-mkdir-cancel\data",
+        );
+        assert_eq!(
+            cancel[cancel.len() - 2].text,
+            "rustfs-accept-e9aa46f-mkdir-cancel\\"
+        );
+        assert!(cancel[cancel.len() - 2].break_after);
+        assert_eq!(cancel.last().unwrap().text, "data");
+        assert!(!cancel.last().unwrap().break_after);
+
+        let posix = path_wrap_runs("/tmp/rustfs-accept-e9aa46f-mkdir-cancel/data");
+        assert_eq!(
+            posix
+                .iter()
+                .map(|run| run.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["/", "tmp/", "rustfs-accept-e9aa46f-mkdir-cancel/", "data",]
+        );
+        assert!(posix.iter().take(3).all(|run| run.break_after));
+        assert!(!posix.last().unwrap().break_after);
+
+        // Spaces and hyphens stay inside the folder name.
+        let spaced = path_wrap_runs(r"C:\Program Files\RustFS Data");
+        assert_eq!(
+            spaced
+                .iter()
+                .map(|run| run.text.as_str())
+                .collect::<Vec<_>>(),
+            vec![r"C:\", "Program Files\\", "RustFS Data"]
+        );
+        assert!(spaced[1].break_after);
+        assert!(!spaced[2].break_after);
+
+        for path in [
+            quoted,
+            r"\\server\share\folder",
+            "/tmp//double",
+            "relative/no/root",
+            "",
+            r"C:\",
+            "nosep",
+            r"C:\名前\データ",
+        ] {
+            let runs = path_wrap_runs(path);
+            let joined: String = runs.iter().map(|run| run.text.as_str()).collect();
+            assert_eq!(joined, path, "runs must rebuild the path");
+            assert!(runs.iter().all(|run| !run.text.is_empty()));
+            assert!(runs.iter().all(|run| {
+                run.break_after == (run.text.ends_with('\\') || run.text.ends_with('/'))
+            }));
+        }
+
+        let css = include_str!("../styles.css");
+        let app = include_str!("app.rs");
+        let list = css_block(css, ".missing-dir-list");
+        let item = css_block(css, ".missing-dir-item");
+        let seg = css_block(css, ".missing-dir-seg");
+
+        assert!(
+            !css.contains("break-all"),
+            "breaking anywhere splits a folder name"
+        );
+        assert!(list.contains("overflow: auto"), "the list stays scrollable");
+        assert!(list.contains("max-height: 180px"));
+        assert!(list.contains("font-family: var(--font-mono)"));
+        assert!(list.contains("direction: ltr"));
+        assert!(item.contains("min-width: 0"));
+        assert!(seg.contains("display: inline-block"));
+        assert!(seg.contains("max-width: 100%"));
+        assert!(
+            seg.contains("overflow-wrap: break-word"),
+            "a name wider than the list may break as a last resort"
+        );
+        assert!(seg.contains("word-break: normal"));
+
+        assert!(app.contains("path_wrap_runs"));
+        assert!(app.contains(r#"class="missing-dir-seg""#));
+        assert!(app.contains("<wbr/>"));
+        assert!(app.contains(r#"class="missing-dir-list""#));
+        assert!(app.contains(r#"dir="ltr""#));
+        assert!(
+            app.contains("missing_dir_list_item"),
+            "the list must render separator breaks instead of one unbreakable string"
         );
     }
 }

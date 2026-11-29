@@ -4,11 +4,11 @@ use crate::components::log_viewer::LogViewer;
 use crate::components::toast::{Toast, ToastMessage, ToastType};
 use crate::helpers::{
     capture_endpoint, control_class, dismiss_toast_message, display_host, first_screen_state,
-    launch_preflight_decision, logs_open_by_default, operation_failure, probe_target_host,
-    progress_percent, push_toast_message, reachability_note, rustfs_idle_message,
-    settings_control_class, should_open_console_after_launch, status_poll_is_current,
-    ActiveEndpoint, ControlWeight, LaunchPreflightDecision, ListenerDismiss, ListenerRefresh,
-    MissingDirConfirmation, OperationKind,
+    launch_preflight_decision, logs_open_by_default, operation_failure, path_wrap_runs,
+    probe_target_host, progress_percent, push_toast_message, reachability_note,
+    rustfs_idle_message, settings_control_class, should_open_console_after_launch,
+    status_poll_is_current, ActiveEndpoint, ControlWeight, LaunchPreflightDecision,
+    ListenerDismiss, ListenerRefresh, MissingDirConfirmation, OperationKind,
 };
 use crate::i18n::provide_i18n;
 use crate::types::{
@@ -352,6 +352,22 @@ fn sync_runtime_status(
         set_can_stop.set(status.managed_running);
         set_is_running.set(status.managed_running || status.service_online);
     });
+}
+
+/// One missing directory, wrapped only after `\` or `/`.
+///
+/// Each name is its own element and the `<wbr>` is a separate child, so a
+/// formatter cannot insert a space into the path between them.
+fn missing_dir_list_item(dir: String) -> impl IntoView {
+    let mut segments = Vec::new();
+    for run in path_wrap_runs(&dir) {
+        let text = run.text;
+        segments.push(view! { <span class="missing-dir-seg">{text}</span> }.into_any());
+        if run.break_after {
+            segments.push(view! { <wbr/> }.into_any());
+        }
+    }
+    view! { <li class="missing-dir-item">{segments}</li> }
 }
 
 #[component]
@@ -1942,7 +1958,7 @@ pub fn App() -> impl IntoView {
                                     .map(|prompt| prompt.missing_dirs)
                                     .unwrap_or_default()
                                     .into_iter()
-                                    .map(|dir| view! { <li class="missing-dir-item">{dir}</li> })
+                                    .map(missing_dir_list_item)
                                     .collect_view()
                             }}
                         </ul>
