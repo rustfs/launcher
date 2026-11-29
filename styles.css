@@ -663,6 +663,49 @@ input:disabled {
   width: min(440px, calc(100% - 32px));
 }
 
+.overlay-panel-confirm {
+  inset-inline: 16px;
+  inset-block-start: 50%;
+  margin-inline: auto;
+  transform: translateY(-50%);
+  width: min(480px, calc(100% - 32px));
+}
+
+.missing-dir-list {
+  margin: 0;
+  padding: 10px 12px;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  max-height: 180px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--foreground);
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.missing-dir-item {
+  word-break: break-all;
+}
+
+.overlay-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.overlay-actions .button-primary {
+  width: auto;
+}
+
 .overlay-heading {
   display: flex;
   align-items: center;

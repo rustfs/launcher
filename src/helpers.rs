@@ -128,6 +128,41 @@ pub fn should_open_console_after_launch(success: bool, console_enabled: bool) ->
     success && console_enabled
 }
 
+/// Missing data directories returned by preflight validation that require user
+/// confirmation before creation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingDirConfirmation {
+    pub data_path: String,
+    pub missing_dirs: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchPreflightDecision {
+    LaunchNow,
+    ConfirmCreate(MissingDirConfirmation),
+}
+
+/// Decides whether Launch can proceed immediately or must first list missing
+/// directories and ask the user to confirm creating them.
+pub fn launch_preflight_decision(
+    data_path: &str,
+    missing_dirs: Vec<String>,
+) -> LaunchPreflightDecision {
+    let missing_dirs: Vec<String> = missing_dirs
+        .into_iter()
+        .map(|dir| dir.trim().to_string())
+        .filter(|dir| !dir.is_empty())
+        .collect();
+    if missing_dirs.is_empty() {
+        LaunchPreflightDecision::LaunchNow
+    } else {
+        LaunchPreflightDecision::ConfirmCreate(MissingDirConfirmation {
+            data_path: data_path.trim().to_string(),
+            missing_dirs,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrimaryAction {
     pub label: ActionLabel,
@@ -436,6 +471,9 @@ fn match_known_failure(
     if lower.contains("data path does not exist") {
         return Some(failure(first_sentence(message), t.fix_create_folder));
     }
+    if lower.contains("failed to create data directory") {
+        return Some(failure(ensure_sentence(message), t.fix_writable_parent));
+    }
     if lower.contains("not a directory") {
         return Some(failure(first_sentence(message), t.fix_folder_not_file));
     }
@@ -589,10 +627,11 @@ fn ensure_sentence(text: &str) -> String {
 mod tests {
     use super::{
         capture_endpoint, control_class, credential_in_use, display_host, endpoint_is_on_lan,
-        first_screen_state, listening_address, logs_open_by_default, normalize_saved_host,
-        operation_failure, primary_action, progress_percent, reachability_note,
-        rustfs_idle_message, settings_control_class, should_open_console_after_launch,
-        status_poll_is_current, ControlWeight, OperationKind, ScreenPhase,
+        first_screen_state, launch_preflight_decision, listening_address, logs_open_by_default,
+        normalize_saved_host, operation_failure, primary_action, progress_percent,
+        reachability_note, rustfs_idle_message, settings_control_class,
+        should_open_console_after_launch, status_poll_is_current, ControlWeight,
+        LaunchPreflightDecision, MissingDirConfirmation, OperationKind, ScreenPhase,
     };
     use crate::i18n::{ActionLabel, Lang, EN};
     use crate::types::RustFsConfig;
@@ -991,6 +1030,62 @@ mod tests {
             let failure = operation_failure(OperationKind::Upgrade, "See App Logs for details.", t);
             assert_eq!(failure.reason, t.reason_upgrade_default);
             assert_eq!(failure.fix, t.fix_upgrade_default);
+        }
+    }
+
+    #[test]
+    fn launch_preflight_prompts_with_missing_directories_and_skips_when_present() {
+        assert_eq!(
+            launch_preflight_decision("/tmp/existing", vec![]),
+            LaunchPreflightDecision::LaunchNow
+        );
+        assert_eq!(
+            launch_preflight_decision("/tmp/existing", vec!["  ".to_string()]),
+            LaunchPreflightDecision::LaunchNow
+        );
+
+        let decision = launch_preflight_decision(
+            " /tmp/parent/data ",
+            vec!["/tmp/parent".to_string(), "/tmp/parent/data".to_string()],
+        );
+        assert_eq!(
+            decision,
+            LaunchPreflightDecision::ConfirmCreate(MissingDirConfirmation {
+                data_path: "/tmp/parent/data".to_string(),
+                missing_dirs: vec!["/tmp/parent".to_string(), "/tmp/parent/data".to_string()],
+            })
+        );
+    }
+
+    #[test]
+    fn create_directory_failure_names_the_path_and_suggests_a_writable_parent() {
+        let failure = operation_failure(
+            OperationKind::Launch,
+            "Failed to create data directory /readonly/rustfs-data: permission denied",
+            &EN,
+        );
+        assert!(failure.reason.contains("/readonly/rustfs-data"));
+        assert_eq!(failure.fix, EN.fix_writable_parent);
+        rejects_logs_only_copy(OperationKind::Launch, &failure.reason);
+    }
+
+    #[test]
+    fn missing_directory_dialog_keeps_paths_ltr_mono_and_localized_across_locales() {
+        let app = include_str!("app.rs");
+        let css = include_str!("../styles.css");
+        assert!(app.contains("check_missing_data_directories"));
+        assert!(app.contains("create_data_directory"));
+        assert!(app.contains(r#"class="missing-dir-list""#));
+        assert!(app.contains(r#"dir="ltr""#));
+        assert!(css.contains(".missing-dir-list"));
+        assert!(css.contains(".overlay-panel-confirm"));
+
+        for lang in Lang::ALL {
+            let t = lang.strings();
+            assert!(!t.create_dir_title.is_empty());
+            assert!(!t.create_dir_note.is_empty());
+            assert!(!t.cancel.is_empty());
+            assert!(!t.create_and_launch.is_empty());
         }
     }
 }

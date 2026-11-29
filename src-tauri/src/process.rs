@@ -32,6 +32,121 @@ pub(crate) fn validate_data_path(path: &str) -> Result<&str> {
     Ok(trimmed)
 }
 
+fn normalize_data_path(trimmed: &str) -> PathBuf {
+    Path::new(trimmed).components().collect()
+}
+
+/// Inspects `path` without touching the filesystem and returns every directory
+/// that does not exist yet, ordered parent-first so the UI can show what will
+/// be created. Returns an empty vector when the directory already exists.
+pub(crate) fn missing_directories_for_data_path(path: &str) -> Result<Vec<PathBuf>> {
+    let trimmed = validate_data_path(path)?;
+    let candidate = normalize_data_path(trimmed);
+    if candidate.as_os_str().is_empty() {
+        return Err(Error::DataPathRequired);
+    }
+
+    match std::fs::metadata(&candidate) {
+        Ok(meta) => {
+            if meta.is_dir() {
+                return Ok(Vec::new());
+            }
+            return Err(Error::DataPathNotDirectory(
+                candidate.to_string_lossy().into_owned(),
+            ));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Err(Error::Metadata(
+                candidate.to_string_lossy().into_owned(),
+                err,
+            ));
+        }
+        Err(_) if std::fs::symlink_metadata(&candidate).is_ok() => {
+            return Err(Error::DataPathNotDirectory(
+                candidate.to_string_lossy().into_owned(),
+            ));
+        }
+        Err(_) => {}
+    }
+
+    let mut missing = Vec::new();
+    let mut cursor: Option<&Path> = Some(candidate.as_path());
+    let mut found_existing_dir = false;
+
+    while let Some(current) = cursor {
+        if current.as_os_str().is_empty() {
+            found_existing_dir = true;
+            break;
+        }
+        match std::fs::metadata(current) {
+            Ok(meta) => {
+                if !meta.is_dir() {
+                    return Err(Error::DataPathNotDirectory(
+                        current.to_string_lossy().into_owned(),
+                    ));
+                }
+                found_existing_dir = true;
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(Error::Metadata(current.to_string_lossy().into_owned(), err));
+            }
+            Err(_) if std::fs::symlink_metadata(current).is_ok() => {
+                return Err(Error::DataPathNotDirectory(
+                    current.to_string_lossy().into_owned(),
+                ));
+            }
+            Err(_) => {
+                missing.push(current.to_path_buf());
+                cursor = current.parent();
+            }
+        }
+    }
+
+    if !found_existing_dir {
+        return Err(Error::InvalidDataPath(format!(
+            "root directory does not exist for {}",
+            candidate.display()
+        )));
+    }
+
+    missing.reverse();
+    Ok(missing)
+}
+
+/// Validates host, port conflict, and data path syntax without requiring the
+/// data directory to exist yet. Returns missing directories in creation order
+/// and never modifies the filesystem.
+pub(crate) fn check_missing_data_directories(config: &RustFsConfig) -> Result<Vec<String>> {
+    crate::network::validate_bind_host(config.bind_host()).map_err(Error::InvalidHost)?;
+    if config.console_enable && config.api_port() == config.console_port() {
+        return Err(Error::PortConflict);
+    }
+    let missing = missing_directories_for_data_path(&config.data_path)?;
+    Ok(missing
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect())
+}
+
+/// Creates a missing data directory (and any missing parents) after explicit
+/// user confirmation.
+pub(crate) fn create_data_directory(path: &str) -> Result<PathBuf> {
+    let missing = missing_directories_for_data_path(path)?;
+    let trimmed = validate_data_path(path)?;
+    let candidate = normalize_data_path(trimmed);
+    if !missing.is_empty() {
+        add_app_log(format!(
+            "Creating confirmed data directory: {}",
+            candidate.display()
+        ));
+        std::fs::create_dir_all(&candidate).map_err(|err| {
+            Error::DataPathCreateFailed(candidate.to_string_lossy().into_owned(), err)
+        })?;
+    }
+    resolve_data_path(candidate.to_string_lossy().as_ref())
+}
+
 pub(crate) fn resolve_data_path(path: &str) -> Result<PathBuf> {
     let trimmed = validate_data_path(path)?;
     let candidate = PathBuf::from(trimmed);
@@ -508,6 +623,189 @@ mod tests {
             resolve_data_path(file.to_str().unwrap()),
             Err(Error::DataPathNotDirectory(path)) if path == file.to_string_lossy()
         ));
+    }
+
+    #[test]
+    fn missing_directories_lists_missing_ancestors_parent_first_without_creating_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path();
+        assert!(
+            missing_directories_for_data_path(existing.to_str().unwrap())
+                .unwrap()
+                .is_empty()
+        );
+
+        let leaf = existing.join("new-data");
+        assert_eq!(
+            missing_directories_for_data_path(leaf.to_str().unwrap()).unwrap(),
+            vec![leaf.clone()]
+        );
+        assert!(!leaf.exists(), "checking missing dirs must not create them");
+
+        let nested = existing.join("a").join("b").join("c");
+        let with_trailing_sep = format!("{}{}", nested.display(), std::path::MAIN_SEPARATOR);
+        assert_eq!(
+            missing_directories_for_data_path(&with_trailing_sep).unwrap(),
+            vec![
+                existing.join("a"),
+                existing.join("a").join("b"),
+                nested.clone(),
+            ]
+        );
+        assert!(!existing.join("a").exists());
+    }
+
+    #[test]
+    fn missing_directories_rejects_file_or_file_ancestor() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("blocking-file");
+        fs::write(&file, b"data").unwrap();
+
+        assert!(matches!(
+            missing_directories_for_data_path(file.to_str().unwrap()),
+            Err(Error::DataPathNotDirectory(path)) if path == file.to_string_lossy()
+        ));
+
+        let child_under_file = file.join("nested").join("data");
+        assert!(matches!(
+            missing_directories_for_data_path(child_under_file.to_str().unwrap()),
+            Err(Error::DataPathNotDirectory(path)) if path == file.to_string_lossy()
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_directories_rejects_broken_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let broken = dir.path().join("broken-link");
+        std::os::unix::fs::symlink(dir.path().join("does-not-exist"), &broken).unwrap();
+
+        assert!(matches!(
+            missing_directories_for_data_path(broken.to_str().unwrap()),
+            Err(Error::DataPathNotDirectory(path)) if path == broken.to_string_lossy()
+        ));
+    }
+
+    #[test]
+    fn check_missing_data_directories_validates_host_and_ports_before_prompting() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing-data");
+
+        let bad_host = RustFsConfig {
+            data_path: missing.to_string_lossy().into_owned(),
+            host: Some("127.0.0.1/bad".into()),
+            ..RustFsConfig::default()
+        };
+        assert!(matches!(
+            check_missing_data_directories(&bad_host),
+            Err(Error::InvalidHost(_))
+        ));
+
+        let port_conflict = RustFsConfig {
+            data_path: missing.to_string_lossy().into_owned(),
+            port: Some(9000),
+            console_port: Some(9000),
+            console_enable: true,
+            ..RustFsConfig::default()
+        };
+        assert!(matches!(
+            check_missing_data_directories(&port_conflict),
+            Err(Error::PortConflict)
+        ));
+
+        let valid = RustFsConfig {
+            data_path: missing.to_string_lossy().into_owned(),
+            ..RustFsConfig::default()
+        };
+        assert_eq!(
+            check_missing_data_directories(&valid).unwrap(),
+            vec![missing.to_string_lossy().into_owned()]
+        );
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn create_data_directory_creates_nested_folder_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("level1").join("level2");
+        assert!(!nested.exists());
+
+        let created = create_data_directory(nested.to_str().unwrap()).unwrap();
+        assert_eq!(created, nested);
+        assert!(nested.is_dir());
+
+        // Calling again when it already exists succeeds without error.
+        let again = create_data_directory(nested.to_str().unwrap()).unwrap();
+        assert_eq!(again, nested);
+    }
+
+    #[test]
+    fn create_data_directory_rejects_flag_like_paths_and_existing_files() {
+        assert!(matches!(
+            create_data_directory("--help"),
+            Err(Error::InvalidDataPath(_))
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not-a-dir");
+        fs::write(&file, b"x").unwrap();
+        assert!(matches!(
+            create_data_directory(file.to_str().unwrap()),
+            Err(Error::DataPathNotDirectory(_))
+        ));
+    }
+
+    #[test]
+    fn missing_dir_must_be_confirmed_and_created_before_launch_succeeds() {
+        let _guard = crate::state::lock_process_for_test();
+        crate::state::terminate_rustfs_process();
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("new-parent").join("rustfs-data");
+        let stub = create_sleep_stub(dir.path());
+        let port = {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            listener.local_addr().unwrap().port()
+        };
+
+        let config = RustFsConfig {
+            binary_path: Some(stub.to_string_lossy().into_owned()),
+            data_path: data_dir.to_string_lossy().into_owned(),
+            host: Some("127.0.0.1".into()),
+            port: Some(port),
+            console_enable: false,
+            ..RustFsConfig::default()
+        };
+
+        // 1. Preflight lists both missing folders without creating them.
+        let missing = check_missing_data_directories(&config).unwrap();
+        assert_eq!(
+            missing,
+            vec![
+                dir.path().join("new-parent").to_string_lossy().into_owned(),
+                data_dir.to_string_lossy().into_owned(),
+            ]
+        );
+        assert!(!dir.path().join("new-parent").exists());
+
+        // 2. Launching without confirming creation is still rejected and creates nothing.
+        assert!(matches!(
+            launch(config.clone()),
+            Err(Error::DataPathNotExist(_))
+        ));
+        assert!(!dir.path().join("new-parent").exists());
+
+        // 3. After confirmation creates the directory, launch succeeds.
+        create_data_directory(&config.data_path).unwrap();
+        assert!(data_dir.is_dir());
+        assert!(check_missing_data_directories(&config).unwrap().is_empty());
+
+        let result = launch(config);
+        crate::state::terminate_rustfs_process();
+        assert!(
+            result.is_ok(),
+            "expected launch after directory creation to succeed: {result:?}"
+        );
     }
 
     #[test]

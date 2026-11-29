@@ -96,6 +96,30 @@ pub async fn validate_config(config: RustFsConfig) -> Result<bool> {
 }
 
 #[tauri::command]
+pub async fn check_missing_data_directories(config: RustFsConfig) -> Result<Vec<String>> {
+    let config = without_caller_binary(config);
+    let handle =
+        async_runtime::spawn_blocking(move || process::check_missing_data_directories(&config));
+    handle.await.map_err(|err| {
+        let io_error = IoError::other(err.to_string());
+        Error::Io(io_error)
+    })?
+}
+
+#[tauri::command]
+pub async fn create_data_directory(path: String) -> Result<CommandResponse> {
+    let handle = async_runtime::spawn_blocking(move || process::create_data_directory(&path));
+    let created = handle.await.map_err(|err| {
+        let io_error = IoError::other(err.to_string());
+        Error::Io(io_error)
+    })??;
+    Ok(CommandResponse {
+        success: true,
+        message: format!("Created data directory: {}", created.display()),
+    })
+}
+
+#[tauri::command]
 pub async fn diagnose_rustfs_binary() -> Result<CommandResponse> {
     let handle = async_runtime::spawn_blocking(process::diagnose_binary);
     let message = handle.await.map_err(|err| {

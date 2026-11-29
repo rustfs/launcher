@@ -2,10 +2,11 @@ use crate::components::config_form::ConfigForm;
 use crate::components::log_viewer::LogViewer;
 use crate::components::toast::{Toast, ToastMessage, ToastType};
 use crate::helpers::{
-    capture_endpoint, control_class, display_host, first_screen_state, logs_open_by_default,
-    operation_failure, progress_percent, reachability_note, rustfs_idle_message,
-    settings_control_class, should_open_console_after_launch, status_poll_is_current,
-    ActiveEndpoint, ControlWeight, OperationKind,
+    capture_endpoint, control_class, display_host, first_screen_state, launch_preflight_decision,
+    logs_open_by_default, operation_failure, progress_percent, reachability_note,
+    rustfs_idle_message, settings_control_class, should_open_console_after_launch,
+    status_poll_is_current, ActiveEndpoint, ControlWeight, LaunchPreflightDecision,
+    MissingDirConfirmation, OperationKind,
 };
 use crate::i18n::{provide_i18n, Lang};
 use crate::types::{
@@ -353,10 +354,12 @@ pub fn App() -> impl IntoView {
     let (settings_open, set_settings_open) = signal(false);
     let (admin_open, set_admin_open) = signal(false);
     let (upgrade_open, set_upgrade_open) = signal(false);
+    let (pending_create_dir, set_pending_create_dir) = signal(None::<MissingDirConfirmation>);
     let (session, set_session) = signal(None::<ActiveEndpoint>);
     let settings_button_ref = NodeRef::<leptos::html::Button>::new();
     let admin_button_ref = NodeRef::<leptos::html::Button>::new();
     let upgrade_button_ref = NodeRef::<leptos::html::Button>::new();
+    let cancel_create_dir_ref = NodeRef::<leptos::html::Button>::new();
     let host_input_ref = NodeRef::<leptos::html::Input>::new();
     let access_key_input_ref = NodeRef::<leptos::html::Input>::new();
     let upgrade_panel_ref = NodeRef::<leptos::html::Div>::new();
@@ -458,6 +461,25 @@ pub fn App() -> impl IntoView {
         set_upgrade_open.set(false);
         focus_button(upgrade_button_ref);
     };
+    let close_create_dir = move || {
+        if pending_create_dir.get_untracked().is_some() {
+            set_pending_create_dir.set(None);
+            push_log(
+                set_app_logs,
+                "Canceled creating missing data directory".to_string(),
+                APP_LOG_CAPACITY,
+            );
+        }
+        focus_later(move || {
+            if let Some(el) = web_sys::window()
+                .and_then(|window| window.document())
+                .and_then(|document| document.get_element_by_id("data-path"))
+                .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+            {
+                let _ = el.focus();
+            }
+        });
+    };
 
     let close_logs = move |ev: web_sys::KeyboardEvent| {
         if ev.key() == "Tab" {
@@ -465,6 +487,11 @@ pub fn App() -> impl IntoView {
             return;
         }
         if ev.key() != "Escape" {
+            return;
+        }
+        if pending_create_dir.get_untracked().is_some() {
+            ev.prevent_default();
+            close_create_dir();
             return;
         }
         if settings_open.get_untracked() {
@@ -527,6 +554,15 @@ pub fn App() -> impl IntoView {
             focus_later(move || {
                 if let Some(panel) = upgrade_panel_ref.get_untracked() {
                     let _ = panel.focus();
+                }
+            });
+        }
+    });
+    Effect::new(move |_| {
+        if pending_create_dir.get().is_some() {
+            focus_later(move || {
+                if let Some(button) = cancel_create_dir_ref.get_untracked() {
+                    let _ = button.focus();
                 }
             });
         }
@@ -731,54 +767,50 @@ pub fn App() -> impl IntoView {
         });
     };
 
-    let launch_rustfs = move |ev: SubmitEvent| {
-        ev.prevent_default();
-        if action_busy.get_untracked() {
-            return;
-        }
-        set_action_failure.set(None);
-        invalidate_status_polls();
-        set_action_busy.set(true);
+    let execute_launch = move |current_config: RustFsConfig, create_missing: bool| {
         show_toast(
             i18n.t_untracked().launching_rustfs.to_string(),
             ToastType::Info,
         );
 
-        let now = js_sys::Date::new_0().to_locale_time_string("en-US");
-        push_log(
-            set_app_logs,
-            format!("[{}] Launch button clicked", now),
-            APP_LOG_CAPACITY,
-        );
-        push_log(
-            set_app_logs,
-            format!(
-                "[{}] Config summary: {}",
-                now,
-                describe_config(&config.get())
-            ),
-            APP_LOG_CAPACITY,
-        );
-
         spawn_local(async move {
-            // Check if we're in Tauri environment
-            if !is_tauri() {
-                report_failure(
-                    OperationKind::Launch,
-                    "Not running in Tauri environment".to_string(),
+            if create_missing {
+                let create_args = js_sys::Object::new();
+                set_js_field(
+                    &create_args,
+                    "path",
+                    JsValue::from_str(&current_config.data_path),
                 );
-                push_log(
-                    set_app_logs,
-                    "[ERROR] Not running in Tauri environment".to_string(),
-                    APP_LOG_CAPACITY,
-                );
-                set_is_running.set(false);
-                set_can_stop.set(false);
-                set_action_busy.set(false);
-                return;
+                match tauri_invoke("create_data_directory", create_args.into()).await {
+                    Ok(result_value) => {
+                        if let Ok(CommandResponse { message, .. }) =
+                            serde_wasm_bindgen::from_value::<CommandResponse>(result_value)
+                        {
+                            let now = js_sys::Date::new_0().to_locale_time_string("en-US");
+                            push_log(
+                                set_app_logs,
+                                format!("[{}] {}", now, message),
+                                APP_LOG_CAPACITY,
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        let message = js_error_message(err);
+                        report_failure(OperationKind::Launch, message.clone());
+                        push_log(
+                            set_app_logs,
+                            format!("[ERROR] Failed to create data directory: {message}"),
+                            APP_LOG_CAPACITY,
+                        );
+                        set_is_running.set(false);
+                        set_can_stop.set(false);
+                        set_action_busy.set(false);
+                        settle_runtime();
+                        return;
+                    }
+                }
             }
 
-            let current_config = config.get_untracked();
             let launched = capture_endpoint(
                 current_config.host.as_deref(),
                 current_config.port,
@@ -914,6 +946,115 @@ pub fn App() -> impl IntoView {
                 }
             }
         });
+    };
+
+    let launch_rustfs = move |ev: SubmitEvent| {
+        ev.prevent_default();
+        if action_busy.get_untracked() || pending_create_dir.get_untracked().is_some() {
+            return;
+        }
+        set_action_failure.set(None);
+        invalidate_status_polls();
+        set_action_busy.set(true);
+
+        let now = js_sys::Date::new_0().to_locale_time_string("en-US");
+        push_log(
+            set_app_logs,
+            format!("[{}] Launch button clicked", now),
+            APP_LOG_CAPACITY,
+        );
+        push_log(
+            set_app_logs,
+            format!(
+                "[{}] Config summary: {}",
+                now,
+                describe_config(&config.get())
+            ),
+            APP_LOG_CAPACITY,
+        );
+
+        spawn_local(async move {
+            // Check if we're in Tauri environment
+            if !is_tauri() {
+                report_failure(
+                    OperationKind::Launch,
+                    "Not running in Tauri environment".to_string(),
+                );
+                push_log(
+                    set_app_logs,
+                    "[ERROR] Not running in Tauri environment".to_string(),
+                    APP_LOG_CAPACITY,
+                );
+                set_is_running.set(false);
+                set_can_stop.set(false);
+                set_action_busy.set(false);
+                return;
+            }
+
+            let current_config = config.get_untracked();
+            let check_args = js_sys::Object::new();
+            let config_js = serde_wasm_bindgen::to_value(&current_config).unwrap_or(JsValue::NULL);
+            set_js_field(&check_args, "config", config_js);
+
+            match tauri_invoke("check_missing_data_directories", check_args.into()).await {
+                Ok(value) => {
+                    let missing_dirs =
+                        serde_wasm_bindgen::from_value::<Vec<String>>(value).unwrap_or_default();
+                    match launch_preflight_decision(&current_config.data_path, missing_dirs) {
+                        LaunchPreflightDecision::ConfirmCreate(prompt) => {
+                            let now = js_sys::Date::new_0().to_locale_time_string("en-US");
+                            push_log(
+                                set_app_logs,
+                                format!(
+                                    "[{}] Missing data directories awaiting confirmation: {}",
+                                    now,
+                                    prompt.missing_dirs.join(", ")
+                                ),
+                                APP_LOG_CAPACITY,
+                            );
+                            set_settings_open.set(false);
+                            set_admin_open.set(false);
+                            set_upgrade_open.set(false);
+                            set_action_busy.set(false);
+                            set_pending_create_dir.set(Some(prompt));
+                        }
+                        LaunchPreflightDecision::LaunchNow => {
+                            execute_launch(current_config, false);
+                        }
+                    }
+                }
+                Err(err) => {
+                    let message = js_error_message(err);
+                    report_failure(OperationKind::Launch, message.clone());
+                    push_log(
+                        set_app_logs,
+                        format!("[ERROR] Config validation failed: {message}"),
+                        APP_LOG_CAPACITY,
+                    );
+                    set_is_running.set(false);
+                    set_can_stop.set(false);
+                    set_action_busy.set(false);
+                    settle_runtime();
+                }
+            }
+        });
+    };
+
+    let confirm_create_dir = move |_| {
+        if action_busy.get_untracked() {
+            return;
+        }
+        let Some(prompt) = pending_create_dir.get_untracked() else {
+            return;
+        };
+        set_pending_create_dir.set(None);
+        set_action_failure.set(None);
+        invalidate_status_polls();
+        set_action_busy.set(true);
+
+        let mut current_config = config.get_untracked();
+        current_config.data_path = prompt.data_path;
+        execute_launch(current_config, true);
     };
 
     let stop_rustfs = move |_| {
@@ -1564,6 +1705,61 @@ pub fn App() -> impl IntoView {
                     </button>
                 </nav>
             </footer>
+
+            <Show when=move || pending_create_dir.get().is_some()>
+                <div class="overlay-layer">
+                    <div class="overlay-backdrop" on:click=move |_| close_create_dir()></div>
+                    <div
+                        class="overlay-panel overlay-panel-confirm"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="create-dir-title"
+                    >
+                        <div class="overlay-heading">
+                            <h2 id="create-dir-title">{move || i18n.t().create_dir_title}</h2>
+                            <button
+                                type="button"
+                                class="icon-button"
+                                aria-label=move || i18n.t().create_dir_close
+                                on:click=move |_| close_create_dir()
+                            >
+                                "×"
+                            </button>
+                        </div>
+                        <p class="overlay-note">
+                            {move || i18n.t().create_dir_note}
+                        </p>
+                        <ul class="missing-dir-list" dir="ltr">
+                            {move || {
+                                pending_create_dir
+                                    .get()
+                                    .map(|prompt| prompt.missing_dirs)
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(|dir| view! { <li class="missing-dir-item">{dir}</li> })
+                                    .collect_view()
+                            }}
+                        </ul>
+                        <div class="overlay-actions">
+                            <button
+                                type="button"
+                                class=control_class(ControlWeight::Outline)
+                                node_ref=cancel_create_dir_ref
+                                on:click=move |_| close_create_dir()
+                            >
+                                {move || i18n.t().cancel}
+                            </button>
+                            <button
+                                type="button"
+                                class=control_class(ControlWeight::Primary)
+                                on:click=confirm_create_dir
+                            >
+                                {move || i18n.t().create_and_launch}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </Show>
 
             <Show when=move || upgrade_open.get()>
                 <div class="overlay-layer">

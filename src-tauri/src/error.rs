@@ -14,6 +14,9 @@ pub enum Error {
     #[error("Data path is not a directory: {0}")]
     DataPathNotDirectory(String),
 
+    #[error("Failed to create data directory {0}: {1}")]
+    DataPathCreateFailed(String, std::io::Error),
+
     #[error("Invalid data path: {0}")]
     InvalidDataPath(String),
 
@@ -111,5 +114,16 @@ mod tests {
         assert!(message.contains("rustfs-windows-x86_64-v1.0.0.zip"));
         assert!(message.contains("aaa"));
         assert!(message.contains("bbb"));
+    }
+
+    #[test]
+    fn data_path_create_failed_reports_path_and_reason() {
+        let error = Error::DataPathCreateFailed(
+            "/tmp/rustfs-missing".to_string(),
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "permission denied"),
+        );
+        let message = error.to_string();
+        assert!(message.contains("/tmp/rustfs-missing"));
+        assert!(message.contains("permission denied"));
     }
 }
