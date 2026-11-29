@@ -709,7 +709,21 @@ input:disabled {
 }
 
 .missing-dir-item {
-  word-break: break-all;
+  /* Flex items default to min-width: auto and would otherwise grow with the
+     longest path instead of wrapping at the segment breaks below. */
+  min-width: 0;
+}
+
+/* One folder or file name, plus a trailing separator when the path has one.
+   inline-block keeps spaces and hyphens inside that name from wrapping.
+   The view inserts <wbr> after a separator; that is the preferred break.
+   overflow-wrap applies only when the name itself is wider than the list. */
+.missing-dir-seg {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: break-word;
+  vertical-align: top;
+  word-break: normal;
 }
 
 .overlay-actions {
