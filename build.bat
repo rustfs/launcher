@@ -86,14 +86,10 @@ echo Extracting %filename%...
 REM Extract using PowerShell
 powershell -command "Expand-Archive -Path '%TEMP_DIR%\%filename%.zip' -DestinationPath '%TEMP_DIR%\%filename%' -Force"
 
-REM Find and copy the binary
-if exist "%TEMP_DIR%\%filename%\rustfs.exe" (
-    copy "%TEMP_DIR%\%filename%\rustfs.exe" "%BINARIES_DIR%\%target_name%"
-) else if exist "%TEMP_DIR%\%filename%\rustfs" (
-    copy "%TEMP_DIR%\%filename%\rustfs" "%BINARIES_DIR%\%target_name%"
-) else (
+REM Find and copy the binary (including nested archive layouts)
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $found = Get-ChildItem -LiteralPath '%TEMP_DIR%\%filename%' -Recurse -File | Where-Object { $_.Name -ieq 'rustfs.exe' -or $_.Name -ieq 'rustfs' } | Select-Object -First 1; if (-not $found) { Get-ChildItem -LiteralPath '%TEMP_DIR%\%filename%' -Recurse; Write-Error 'Binary not found in extracted files'; exit 1 }; Copy-Item -LiteralPath $found.FullName -Destination '%BINARIES_DIR%\%target_name%' -Force"
+if errorlevel 1 (
     echo ✗ Error: Binary not found in extracted files
-    dir "%TEMP_DIR%\%filename%\"
     exit /b 1
 )
 
