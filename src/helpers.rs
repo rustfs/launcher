@@ -352,6 +352,62 @@ pub fn status_poll_is_current(captured: u64, generation: u64) -> bool {
     captured == generation
 }
 
+/// Why a runtime-status result may change the external-listener sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListenerRefresh {
+    /// Interval poll, or the effect that re-reads status on any config write.
+    /// A data-path edit dismisses the sentence; these reads must leave it dismissed.
+    Background,
+    /// Launch, stop, process exit, or an in-app update asked for a fresh read.
+    /// Shows the sentence again when something else is still listening, unless
+    /// the user edited the data path after this read started.
+    AfterAction,
+}
+
+/// Dismiss state for the grey external-listener sentence under Launch.
+///
+/// `generation` advances on every data-path edit. A status read captures the
+/// generation when it starts, so a read that started before the edit cannot
+/// clear a newer dismiss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListenerDismiss {
+    pub dismissed: bool,
+    pub generation: u64,
+}
+
+impl ListenerDismiss {
+    pub fn observe(dismissed: bool, generation: u64) -> Self {
+        Self {
+            dismissed,
+            generation,
+        }
+    }
+
+    pub fn dismiss(self) -> Self {
+        Self {
+            dismissed: true,
+            generation: self.generation.wrapping_add(1),
+        }
+    }
+
+    pub fn apply_refresh(self, refresh: ListenerRefresh, captured_generation: u64) -> Self {
+        let dismissed = match refresh {
+            ListenerRefresh::AfterAction if captured_generation == self.generation => false,
+            ListenerRefresh::AfterAction | ListenerRefresh::Background => self.dismissed,
+        };
+        Self {
+            dismissed,
+            generation: self.generation,
+        }
+    }
+}
+
+/// Grey sentence under Launch: something is listening, and this launcher did
+/// not start it. `dismissed` is set by editing, browsing, or dropping a data path.
+pub fn external_listener_visible(is_running: bool, can_stop: bool, dismissed: bool) -> bool {
+    is_running && !can_stop && !dismissed
+}
+
 /// Percent for the update progress bar. Accepts both the camelCase fields
 /// emitted by serde and the snake_case names the older listener used.
 pub fn progress_percent(downloaded: f64, content_length: Option<f64>) -> Option<u32> {
@@ -782,11 +838,12 @@ fn ensure_sentence(text: &str) -> String {
 mod tests {
     use super::{
         capture_endpoint, control_class, credential_in_use, dismiss_toast_message, display_host,
-        endpoint_is_on_lan, first_screen_state, launch_preflight_decision, listening_address,
-        logs_open_by_default, normalize_saved_host, operation_failure, primary_action,
-        progress_percent, push_toast_message, reachability_note, rustfs_idle_message,
-        settings_control_class, should_open_console_after_launch, status_poll_is_current,
-        ControlWeight, LaunchPreflightDecision, MissingDirConfirmation, OperationKind, ScreenPhase,
+        endpoint_is_on_lan, external_listener_visible, first_screen_state,
+        launch_preflight_decision, listening_address, logs_open_by_default, normalize_saved_host,
+        operation_failure, primary_action, progress_percent, push_toast_message, reachability_note,
+        rustfs_idle_message, settings_control_class, should_open_console_after_launch,
+        status_poll_is_current, ControlWeight, LaunchPreflightDecision, ListenerDismiss,
+        ListenerRefresh, MissingDirConfirmation, OperationKind, ScreenPhase,
     };
     use crate::components::toast::{ToastMessage, ToastType};
     use crate::i18n::{ActionLabel, Lang, EN};
@@ -858,6 +915,64 @@ mod tests {
     fn a_newer_runtime_operation_discards_an_older_status_poll() {
         assert!(status_poll_is_current(4, 4));
         assert!(!status_poll_is_current(4, 5));
+    }
+
+    #[test]
+    fn external_listener_remains_visible_when_the_data_path_does_not_change() {
+        let hint = ListenerDismiss::observe(false, 0);
+        assert!(external_listener_visible(true, false, hint.dismissed));
+
+        let captured = hint.generation;
+        let hint = hint.apply_refresh(ListenerRefresh::Background, captured);
+        assert!(
+            !hint.dismissed,
+            "a background poll must keep the sentence when the path is unchanged"
+        );
+        assert!(external_listener_visible(true, false, hint.dismissed));
+
+        let hint = hint.apply_refresh(ListenerRefresh::AfterAction, captured);
+        assert!(external_listener_visible(true, false, hint.dismissed));
+        assert!(!external_listener_visible(true, true, hint.dismissed));
+        assert!(!external_listener_visible(false, false, hint.dismissed));
+    }
+
+    #[test]
+    fn data_path_change_hides_external_listener_until_the_next_launch_status() {
+        // Port occupied, launcher did not start it: the grey sentence is showing.
+        let mut hint = ListenerDismiss::observe(false, 0);
+        assert!(external_listener_visible(true, false, hint.dismissed));
+
+        // Typing, browse, and drop each dismiss it while the port stays occupied.
+        for _ in 0..3 {
+            hint = hint.dismiss();
+            assert!(hint.dismissed);
+            assert!(
+                !external_listener_visible(true, false, hint.dismissed),
+                "a data-path edit must hide the stale external-listener sentence"
+            );
+        }
+
+        let captured_before_edit = hint.generation.wrapping_sub(1);
+        hint = hint.apply_refresh(ListenerRefresh::Background, hint.generation);
+        assert!(
+            hint.dismissed,
+            "a background poll that still sees the listener must not restore the sentence"
+        );
+        assert!(!external_listener_visible(true, false, hint.dismissed));
+
+        hint = hint.apply_refresh(ListenerRefresh::AfterAction, captured_before_edit);
+        assert!(
+            hint.dismissed,
+            "a status read that started before the path edit must not clear the dismiss"
+        );
+        assert!(!external_listener_visible(true, false, hint.dismissed));
+
+        // Launching again while the port is still occupied shows the sentence.
+        let captured = hint.generation;
+        hint = hint.apply_refresh(ListenerRefresh::AfterAction, captured);
+        assert!(!hint.dismissed);
+        assert!(external_listener_visible(true, false, hint.dismissed));
+        assert_eq!(hint.generation, captured);
     }
 
     #[test]
