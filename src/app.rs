@@ -353,14 +353,11 @@ pub fn App() -> impl IntoView {
     let (action_failure, set_action_failure) = signal(None::<(OperationKind, String)>);
     let (settings_open, set_settings_open) = signal(false);
     let (admin_open, set_admin_open) = signal(false);
-    let (upgrade_open, set_upgrade_open) = signal(false);
     let (session, set_session) = signal(None::<ActiveEndpoint>);
     let settings_button_ref = NodeRef::<leptos::html::Button>::new();
     let admin_button_ref = NodeRef::<leptos::html::Button>::new();
-    let upgrade_button_ref = NodeRef::<leptos::html::Button>::new();
     let host_input_ref = NodeRef::<leptos::html::Input>::new();
     let access_key_input_ref = NodeRef::<leptos::html::Input>::new();
-    let upgrade_panel_ref = NodeRef::<leptos::html::Div>::new();
     let logs_toggle_ref = NodeRef::<leptos::html::Button>::new();
     let logs_panel_ref = NodeRef::<leptos::html::Div>::new();
     let workspace_scroll_ref = NodeRef::<leptos::html::Div>::new();
@@ -468,10 +465,6 @@ pub fn App() -> impl IntoView {
         set_admin_open.set(false);
         focus_button(admin_button_ref);
     };
-    let close_upgrade = move || {
-        set_upgrade_open.set(false);
-        focus_button(upgrade_button_ref);
-    };
 
     let close_logs = move |ev: web_sys::KeyboardEvent| {
         if ev.key() == "Tab" {
@@ -489,11 +482,6 @@ pub fn App() -> impl IntoView {
         if admin_open.get_untracked() {
             ev.prevent_default();
             close_admin();
-            return;
-        }
-        if upgrade_open.get_untracked() {
-            ev.prevent_default();
-            close_upgrade();
             return;
         }
         if !logs_open.get_untracked() {
@@ -536,15 +524,7 @@ pub fn App() -> impl IntoView {
             });
         }
     });
-    Effect::new(move |_| {
-        if upgrade_open.get() {
-            focus_later(move || {
-                if let Some(panel) = upgrade_panel_ref.get_untracked() {
-                    let _ = panel.focus();
-                }
-            });
-        }
-    });
+
     Effect::new(move |_| {
         if !can_stop.get() {
             set_logs_open.set(false);
@@ -1359,7 +1339,6 @@ pub fn App() -> impl IntoView {
                         on:click=move |_| {
                             let next = !settings_open.get_untracked();
                             set_admin_open.set(false);
-                            set_upgrade_open.set(false);
                             set_settings_open.set(next);
                         }
                     >
@@ -1398,6 +1377,136 @@ pub fn App() -> impl IntoView {
                             on_dismiss_settings=Callback::new(move |_| close_settings())
                             admin_open=admin_open
                             on_dismiss_admin=Callback::new(move |_| close_admin())
+                            settings_updates=move || view! {
+                                <section class="settings-section" aria-labelledby="settings-updates-title">
+                                    <h3 id="settings-updates-title">{move || i18n.t().upgrade}</h3>
+                                    <div class="update-heading">
+                                        <p class="update-platform">
+                                            {move || version_info
+                                                .get()
+                                                .map(|info| info.platform)
+                                                .unwrap_or_else(|| "Windows / macOS".to_string())}
+                                        </p>
+                                        <button
+                                            type="button"
+                                            class=control_class(ControlWeight::Outline)
+                                            disabled=updates_busy
+                                            on:click=check_update
+                                        >
+                                            {move || {
+                                                let t = i18n.t();
+                                                if is_checking_update.get() { t.checking } else { t.check_for_updates }
+                                            }}
+                                        </button>
+                                    </div>
+                                    <div class="version-row">
+                                        <span>{move || {
+                                            let t = i18n.t();
+                                            let version = version_info
+                                                .get()
+                                                .map(|info| info.launcher_version)
+                                                .unwrap_or_else(|| "—".to_string());
+                                            (t.launcher_version)(&version)
+                                        }}</span>
+                                        <span>{move || {
+                                            let t = i18n.t();
+                                            let info = version_info.get();
+                                            let version = info
+                                                .as_ref()
+                                                .map(|info| info.rustfs_version.as_str())
+                                                .unwrap_or("—");
+                                            let source = info
+                                                .as_ref()
+                                                .map(|info| {
+                                                    if info.rustfs_managed {
+                                                        t.source_installed
+                                                    } else {
+                                                        t.source_bundled
+                                                    }
+                                                })
+                                                .unwrap_or(t.source_bundled);
+                                            (t.rustfs_version)(version, source)
+                                        }}</span>
+                                    </div>
+                                    {move || update_info.get().map(|info| {
+                                        let t = i18n.t();
+                                        if info.available {
+                                            let version = info.version.unwrap_or_else(|| t.unknown.to_string());
+                                            let notes = info.notes.unwrap_or_else(|| t.no_release_notes.to_string());
+                                            view! {
+                                                <div class="update-available">
+                                                    <div>
+                                                        <strong>{(t.launcher_version)(&version)}</strong>
+                                                        <p>{notes}</p>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        class=control_class(ControlWeight::Outline)
+                                                        disabled=updates_busy
+                                                        on:click=install_update
+                                                    >
+                                                        {move || {
+                                                            let t = i18n.t();
+                                                            if is_installing_update.get() { t.installing } else { t.update_launcher }
+                                                        }}
+                                                    </button>
+                                                </div>
+                                            }.into_any()
+                                        } else {
+                                            view! { <p class="update-current">{t.launcher_up_to_date}</p> }.into_any()
+                                        }
+                                    })}
+                                    {move || rustfs_update_info.get().map(|info| {
+                                        let t = i18n.t();
+                                        if info.available {
+                                            let version = info.latest_version.unwrap_or_else(|| t.unknown.to_string());
+                                            let detail = match (info.release_type, info.asset_name) {
+                                                (Some(kind), Some(asset)) => format!("{kind} · {asset}"),
+                                                (Some(kind), None) => kind,
+                                                (None, Some(asset)) => asset,
+                                                (None, None) => t.verified_download.to_string(),
+                                            };
+                                            view! {
+                                                <div class="update-available">
+                                                    <div>
+                                                        <strong>{format!("RustFS {}", version)}</strong>
+                                                        <p>{detail}</p>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        class=control_class(ControlWeight::Outline)
+                                                        disabled=updates_busy
+                                                        on:click=install_rustfs_update
+                                                    >
+                                                        {move || {
+                                                            let t = i18n.t();
+                                                            if is_installing_rustfs.get() { t.installing } else { t.update_rustfs }
+                                                        }}
+                                                    </button>
+                                                </div>
+                                            }.into_any()
+                                        } else {
+                                            view! { <p class="update-current">{rustfs_idle_message(info.notes.as_deref(), t.rustfs_up_to_date)}</p> }.into_any()
+                                        }
+                                    })}
+                                    {move || is_installing_update.get().then(|| view! {
+                                        <div class="update-progress" aria-label=move || i18n.t().launcher_progress>
+                                            <div
+                                                class="update-progress-bar"
+                                                style:width=move || format!("{}%", update_progress.get().unwrap_or(8))
+                                            ></div>
+                                        </div>
+                                    })}
+                                    {move || is_installing_rustfs.get().then(|| view! {
+                                        <div class="update-progress" aria-label=move || i18n.t().rustfs_progress>
+                                            <div
+                                                class="update-progress-bar"
+                                                style:width=move || format!("{}%", rustfs_update_progress.get().unwrap_or(8))
+                                            ></div>
+                                        </div>
+                                    })}
+                                </section>
+                            }
                             host_input_ref=host_input_ref
                             access_key_input_ref=access_key_input_ref
                         />
@@ -1505,7 +1614,6 @@ pub fn App() -> impl IntoView {
                                         on:click=move |_| {
                                             let next = !admin_open.get_untracked();
                                             set_settings_open.set(false);
-                                            set_upgrade_open.set(false);
                                             set_admin_open.set(next);
                                         }
                                     >
@@ -1557,22 +1665,6 @@ pub fn App() -> impl IntoView {
                     <button
                         type="button"
                         class="footer-link"
-                        node_ref=upgrade_button_ref
-                        aria-expanded=move || if upgrade_open.get() { "true" } else { "false" }
-                        aria-haspopup="dialog"
-                        on:click=move |_| {
-                            let next = !upgrade_open.get_untracked();
-                            set_settings_open.set(false);
-                            set_admin_open.set(false);
-                            set_upgrade_open.set(next);
-                        }
-                    >
-                        {move || i18n.t().upgrade}
-                    </button>
-                    <span class="footer-sep" aria-hidden="true">"|"</span>
-                    <button
-                        type="button"
-                        class="footer-link"
                         on:click=move |_| open_service_url(WEBSITE_URL.to_string())
                     >
                         {move || i18n.t().website}
@@ -1595,157 +1687,6 @@ pub fn App() -> impl IntoView {
                     </button>
                 </nav>
             </footer>
-
-            <Show when=move || upgrade_open.get()>
-                <div class="overlay-layer">
-                    <div class="overlay-backdrop" on:click=move |_| close_upgrade()></div>
-                    <div
-                        class="overlay-panel overlay-panel-upgrade"
-                        role="dialog"
-                        aria-modal="true"
-                        aria-labelledby="upgrade-title"
-                        tabindex="-1"
-                        node_ref=upgrade_panel_ref
-                    >
-                        <div class="overlay-heading">
-                            <h2 id="upgrade-title">{move || i18n.t().upgrade}</h2>
-                            <button
-                                type="button"
-                                class="icon-button"
-                                aria-label=move || i18n.t().close_upgrade
-                                on:click=move |_| close_upgrade()
-                            >
-                                "×"
-                            </button>
-                        </div>
-                        <div class="update-heading">
-                            <p class="update-platform">
-                                {move || version_info
-                                    .get()
-                                    .map(|info| info.platform)
-                                    .unwrap_or_else(|| "Windows / macOS".to_string())}
-                            </p>
-                            <button
-                                type="button"
-                                class=control_class(ControlWeight::Outline)
-                                disabled=updates_busy
-                                on:click=check_update
-                            >
-                                {move || {
-                                    let t = i18n.t();
-                                    if is_checking_update.get() { t.checking } else { t.check_for_updates }
-                                }}
-                            </button>
-                        </div>
-                        <div class="version-row">
-                            <span>{move || {
-                                let t = i18n.t();
-                                let version = version_info
-                                    .get()
-                                    .map(|info| info.launcher_version)
-                                    .unwrap_or_else(|| "—".to_string());
-                                (t.launcher_version)(&version)
-                            }}</span>
-                            <span>{move || {
-                                let t = i18n.t();
-                                let info = version_info.get();
-                                let version = info
-                                    .as_ref()
-                                    .map(|info| info.rustfs_version.as_str())
-                                    .unwrap_or("—");
-                                let source = info
-                                    .as_ref()
-                                    .map(|info| {
-                                        if info.rustfs_managed {
-                                            t.source_installed
-                                        } else {
-                                            t.source_bundled
-                                        }
-                                    })
-                                    .unwrap_or(t.source_bundled);
-                                (t.rustfs_version)(version, source)
-                            }}</span>
-                        </div>
-                        {move || update_info.get().map(|info| {
-                            let t = i18n.t();
-                            if info.available {
-                                let version = info.version.unwrap_or_else(|| t.unknown.to_string());
-                                let notes = info.notes.unwrap_or_else(|| t.no_release_notes.to_string());
-                                view! {
-                                    <div class="update-available">
-                                        <div>
-                                            <strong>{(t.launcher_version)(&version)}</strong>
-                                            <p>{notes}</p>
-                                        </div>
-                                        <button
-                                            type="button"
-                                            class=control_class(ControlWeight::Outline)
-                                            disabled=updates_busy
-                                            on:click=install_update
-                                        >
-                                            {move || {
-                                                let t = i18n.t();
-                                                if is_installing_update.get() { t.installing } else { t.update_launcher }
-                                            }}
-                                        </button>
-                                    </div>
-                                }.into_any()
-                            } else {
-                                view! { <p class="update-current">{t.launcher_up_to_date}</p> }.into_any()
-                            }
-                        })}
-                        {move || rustfs_update_info.get().map(|info| {
-                            let t = i18n.t();
-                            if info.available {
-                                let version = info.latest_version.unwrap_or_else(|| t.unknown.to_string());
-                                let detail = match (info.release_type, info.asset_name) {
-                                    (Some(kind), Some(asset)) => format!("{kind} · {asset}"),
-                                    (Some(kind), None) => kind,
-                                    (None, Some(asset)) => asset,
-                                    (None, None) => t.verified_download.to_string(),
-                                };
-                                view! {
-                                    <div class="update-available">
-                                        <div>
-                                            <strong>{format!("RustFS {}", version)}</strong>
-                                            <p>{detail}</p>
-                                        </div>
-                                        <button
-                                            type="button"
-                                            class=control_class(ControlWeight::Outline)
-                                            disabled=updates_busy
-                                            on:click=install_rustfs_update
-                                        >
-                                            {move || {
-                                                let t = i18n.t();
-                                                if is_installing_rustfs.get() { t.installing } else { t.update_rustfs }
-                                            }}
-                                        </button>
-                                    </div>
-                                }.into_any()
-                            } else {
-                                view! { <p class="update-current">{rustfs_idle_message(info.notes.as_deref(), t.rustfs_up_to_date)}</p> }.into_any()
-                            }
-                        })}
-                        {move || is_installing_update.get().then(|| view! {
-                            <div class="update-progress" aria-label=move || i18n.t().launcher_progress>
-                                <div
-                                    class="update-progress-bar"
-                                    style:width=move || format!("{}%", update_progress.get().unwrap_or(8))
-                                ></div>
-                            </div>
-                        })}
-                        {move || is_installing_rustfs.get().then(|| view! {
-                            <div class="update-progress" aria-label=move || i18n.t().rustfs_progress>
-                                <div
-                                    class="update-progress-bar"
-                                    style:width=move || format!("{}%", rustfs_update_progress.get().unwrap_or(8))
-                                ></div>
-                            </div>
-                        })}
-                    </div>
-                </div>
-            </Show>
 
             <Show when=move || screen().logs_visible>
                 <div

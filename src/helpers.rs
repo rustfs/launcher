@@ -190,6 +190,8 @@ pub struct FirstScreenState {
     pub stop_is_only_primary: bool,
     pub show_network_on_first_screen: bool,
     pub show_credentials_on_first_screen: bool,
+    pub show_upgrade_on_first_screen: bool,
+    pub upgrade_in_settings: bool,
     pub show_listening_address: bool,
     pub show_current_credentials: bool,
     pub show_secondary_actions: bool,
@@ -237,6 +239,8 @@ pub fn first_screen_state(
         stop_is_only_primary: post_start,
         show_network_on_first_screen: false,
         show_credentials_on_first_screen: false,
+        show_upgrade_on_first_screen: false,
+        upgrade_in_settings: true,
         show_listening_address: post_start,
         show_current_credentials: post_start,
         show_secondary_actions: post_start,
@@ -381,11 +385,14 @@ fn peel_operation_message(raw: &str) -> String {
         "error:",
     ];
     loop {
-        let lower = text.to_lowercase();
+        let lower = text.to_ascii_lowercase();
         let Some(prefix) = prefixes.iter().find(|prefix| lower.starts_with(*prefix)) else {
             break;
         };
-        text = text[prefix.len()..].trim().to_string();
+        let Some(rest) = text.get(prefix.len()..) else {
+            break;
+        };
+        text = rest.trim().to_string();
     }
     text.trim()
         .trim_matches(|ch| ch == '.' || ch == ' ')
@@ -454,6 +461,13 @@ fn match_known_failure(
             .map(t.reason_data_path_not_exist)
             .unwrap_or(sentence);
         return Some(failure(reason, t.fix_create_folder));
+    }
+    if lower.contains("failed to create data directory") {
+        let sentence = first_sentence(message);
+        let reason = extract_after_prefix(&sentence, "failed to create data directory")
+            .map(t.reason_create_dir_failed)
+            .unwrap_or(sentence);
+        return Some(failure(reason, t.fix_writable_parent));
     }
     if lower.contains("not a directory") {
         let sentence = first_sentence(message);
@@ -642,9 +656,10 @@ fn first_sentence(message: &str) -> String {
 }
 
 fn extract_after_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
-    let lower = text.to_lowercase();
+    let lower = text.to_ascii_lowercase();
     let idx = lower.find(prefix)?;
-    let rest = text[idx + prefix.len()..]
+    let rest = text
+        .get(idx + prefix.len()..)?
         .trim()
         .trim_end_matches('.')
         .trim();
@@ -656,9 +671,9 @@ fn extract_after_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 fn extract_port_in_use(text: &str) -> Option<&str> {
-    let lower = text.to_lowercase();
+    let lower = text.to_ascii_lowercase();
     let start = lower.find("port ")? + "port ".len();
-    let tail = &text[start..];
+    let tail = text.get(start..)?;
     let port = tail.split_whitespace().next()?;
     if port.chars().all(|ch| ch.is_ascii_digit()) && !port.is_empty() {
         Some(port)
@@ -668,10 +683,10 @@ fn extract_port_in_use(text: &str) -> Option<&str> {
 }
 
 fn extract_exit_code(text: &str) -> Option<&str> {
-    let lower = text.to_lowercase();
+    let lower = text.to_ascii_lowercase();
     for marker in ["exit code:", "exited with code:"] {
         if let Some(idx) = lower.find(marker) {
-            let rest = text[idx + marker.len()..].trim();
+            let rest = text.get(idx + marker.len()..)?.trim();
             let code = rest
                 .split_whitespace()
                 .next()
@@ -802,6 +817,8 @@ mod tests {
         assert!(!state.stop_visible);
         assert!(!state.show_network_on_first_screen);
         assert!(!state.show_credentials_on_first_screen);
+        assert!(!state.show_upgrade_on_first_screen);
+        assert!(state.upgrade_in_settings);
         assert!(!state.show_listening_address);
         assert!(!state.show_current_credentials);
         assert!(!state.show_secondary_actions);
@@ -846,6 +863,8 @@ mod tests {
         assert!(state.show_secondary_actions);
         assert!(!state.show_network_on_first_screen);
         assert!(!state.show_credentials_on_first_screen);
+        assert!(!state.show_upgrade_on_first_screen);
+        assert!(state.upgrade_in_settings);
         assert!(!state.logs_visible);
         assert_eq!(
             control_class(ControlWeight::Destructive),
@@ -1181,6 +1200,26 @@ mod tests {
         assert!(checksum_zh.reason.contains("bbb"));
         assert!(!checksum_zh.reason.contains("Checksum mismatch"));
 
+        let create_failed_zh = operation_failure(
+            OperationKind::Launch,
+            r"Failed to create data directory C:\Users\İbrahim\rustfs: permission denied",
+            zh,
+        );
+        assert!(create_failed_zh.reason.contains(r"C:\Users\İbrahim\rustfs"));
+        assert!(!create_failed_zh
+            .reason
+            .contains("Failed to create data directory"));
+
+        // Non-ASCII characters whose Unicode lowercase changes byte length (such as 'İ' -> "i\u{307}")
+        // before a matched ASCII marker must never panic or mis-slice UTF-8 boundaries.
+        let unicode_exit = operation_failure(
+            OperationKind::Launch,
+            r"Child at C:\Users\İbrahim\İzmir\rustfs.exe exited with code: 42",
+            zh,
+        );
+        assert!(unicode_exit.reason.contains("42"));
+        assert!(!unicode_exit.reason.contains("exited with code"));
+
         let required = operation_failure(OperationKind::Launch, "Data path is required", zh);
         assert_eq!(required.reason, zh.data_path_required);
 
@@ -1276,5 +1315,54 @@ mod tests {
 
         // Stopping collapses open logs.
         assert!(app.contains("set_logs_open.set(false)"));
+    }
+
+    #[test]
+    fn upgrade_action_is_off_the_footer_and_inside_settings_overlay() {
+        let app = include_str!("app.rs");
+        let config_form = include_str!("components/config_form.rs");
+        let css = include_str!("../styles.css");
+
+        let footer_start = app
+            .find(r#"<footer class="footer">"#)
+            .expect("footer exists");
+        let footer_end = app[footer_start..]
+            .find("</footer>")
+            .map(|offset| footer_start + offset)
+            .expect("footer closes");
+        let footer = &app[footer_start..footer_end];
+
+        assert!(
+            !footer.contains("upgrade"),
+            "footer must not contain an Upgrade action"
+        );
+        assert!(footer.contains("WEBSITE_URL"));
+        assert!(footer.contains("DOCS_URL"));
+        assert!(footer.contains("GITHUB_URL"));
+
+        assert!(!app.contains("upgrade_open"));
+        assert!(!app.contains("overlay-panel-upgrade"));
+        assert!(!css.contains(".overlay-panel-upgrade"));
+
+        assert!(config_form.contains("overlay-panel-settings"));
+        assert!(config_form.contains("settings_updates.run()"));
+        assert!(app.contains("settings_updates=move ||"));
+        assert!(app.contains(r#"id="settings-updates-title""#));
+        assert!(app.contains("check_for_updates"));
+        assert!(app.contains("update_launcher"));
+        assert!(app.contains("update_rustfs"));
+        let updates_start = app
+            .find("settings_updates=move ||")
+            .expect("settings updates slot exists");
+        let updates_end = app[updates_start..]
+            .find("host_input_ref=")
+            .map(|offset| updates_start + offset)
+            .expect("settings updates slot ends");
+        let updates_slot = &app[updates_start..updates_end];
+        assert!(
+            !updates_slot.contains("ControlWeight::Primary"),
+            "updates inside settings must not add a second primary button"
+        );
+        assert!(css.contains(".settings-section"));
     }
 }
