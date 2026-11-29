@@ -105,12 +105,104 @@ fn evaluate_settings_ports(
     })
 }
 
+/// `Set` writes that port into the saved config. `Keep` leaves the last valid
+/// port alone, which is what an illegal or still-empty field must do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SavedPort {
+    Keep,
+    Set(Option<u16>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PortEdit<'a> {
+    api_raw: &'a str,
+    console_raw: &'a str,
+    console_enable: bool,
+    restore_empty_api: bool,
+    restore_empty_console: bool,
+    saved_api: Option<u16>,
+    saved_console: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PortCommit {
+    api_draft: String,
+    console_draft: String,
+    api_port: SavedPort,
+    console_port: SavedPort,
+    error: Option<FormError>,
+}
+
+fn restored_port_draft(
+    raw: &str,
+    restore_empty: bool,
+    saved: Option<u16>,
+    default_port: u16,
+) -> String {
+    if restore_empty && raw.trim().is_empty() {
+        saved.unwrap_or(default_port).to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+fn saved_port_for_draft(draft: &str, error: FormError) -> SavedPort {
+    if draft.trim().is_empty() {
+        return SavedPort::Keep;
+    }
+    match parse_port_input(draft, error) {
+        Ok(port) => SavedPort::Set(port),
+        Err(_) => SavedPort::Keep,
+    }
+}
+
+/// Keep whatever the user typed. An illegal port selects the existing range
+/// hint and must not replace the saved port or the visible draft.
+fn commit_typed_ports(edit: &PortEdit<'_>) -> PortCommit {
+    let api_draft = restored_port_draft(
+        edit.api_raw,
+        edit.restore_empty_api,
+        edit.saved_api,
+        DEFAULT_API_PORT,
+    );
+    let console_draft = restored_port_draft(
+        edit.console_raw,
+        edit.restore_empty_console,
+        edit.saved_console,
+        DEFAULT_CONSOLE_PORT,
+    );
+    let error = evaluate_settings_ports(&api_draft, &console_draft, edit.console_enable).err();
+    let api_port = saved_port_for_draft(&api_draft, FormError::ApiPort);
+    let console_port = if edit.console_enable {
+        saved_port_for_draft(&console_draft, FormError::ConsolePort)
+    } else {
+        match parse_port_input(&console_draft, FormError::ConsolePort) {
+            Ok(Some(port)) => SavedPort::Set(Some(port)),
+            _ => SavedPort::Keep,
+        }
+    };
+
+    PortCommit {
+        api_draft,
+        console_draft,
+        api_port,
+        console_port,
+        error,
+    }
+}
+
 fn normalize_credential_input(value: String) -> Option<String> {
     if value.trim().is_empty() {
         None
     } else {
         Some(value)
     }
+}
+
+fn mounted_port_value(node: NodeRef<leptos::html::Input>, fallback: String) -> String {
+    node.get_untracked()
+        .map(|element| element.value())
+        .unwrap_or(fallback)
 }
 
 #[component]
@@ -150,6 +242,11 @@ pub fn ConfigForm(
             .map(|p| p.to_string())
             .unwrap_or_default(),
     );
+    // The port fields are uncontrolled. `prop:value` assigns the DOM property on
+    // every signal refresh and puts the last saved port back over text that
+    // UI Automation or the user just entered, so the range hint never appears.
+    let api_port_ref = NodeRef::<leptos::html::Input>::new();
+    let console_port_ref = NodeRef::<leptos::html::Input>::new();
 
     // Edit, browse, and drop share one write so every path change clears both
     // the red alert and the grey external-listener sentence.
@@ -159,50 +256,61 @@ pub fn ConfigForm(
         set_config.update(|c| c.data_path = path);
     });
 
-    let sync_ports_and_errors = move |api_raw: &str, console_raw: &str, console_enable: bool| {
-        match evaluate_settings_ports(api_raw, console_raw, console_enable) {
-            Ok(validated) => {
-                set_config.update(|c| {
-                    c.port = validated.api_port;
-                    if console_enable || validated.console_port.is_some() {
-                        c.console_port = validated.console_port;
-                    }
-                });
-                set_settings_error.set(None);
-            }
-            Err(error) => {
-                // Keep previously saved valid ports in `config` rather than
-                // overwriting persisted settings with `None` on a typo.
-                if let Ok(valid_api) = parse_port_input(api_raw, FormError::ApiPort) {
-                    set_config.update(|c| c.port = valid_api);
+    let read_api = move || mounted_port_value(api_port_ref, port_input.get_untracked());
+    let read_console =
+        move || mounted_port_value(console_port_ref, console_port_input.get_untracked());
+
+    let apply_port_text = move |api_raw: String,
+                                console_raw: String,
+                                restore_empty_api: bool,
+                                restore_empty_console: bool|
+          -> Option<FormError> {
+        let current = config.get_untracked();
+        let commit = commit_typed_ports(&PortEdit {
+            api_raw: &api_raw,
+            console_raw: &console_raw,
+            console_enable: current.console_enable,
+            restore_empty_api,
+            restore_empty_console,
+            saved_api: current.port,
+            saved_console: current.console_port,
+        });
+        if port_input.get_untracked() != commit.api_draft {
+            set_port_input.set(commit.api_draft.clone());
+        }
+        if console_port_input.get_untracked() != commit.console_draft {
+            set_console_port_input.set(commit.console_draft.clone());
+        }
+        if settings_error.get_untracked() != commit.error {
+            set_settings_error.set(commit.error);
+        }
+        let api_changed = matches!(commit.api_port, SavedPort::Set(port) if current.port != port);
+        let console_changed =
+            matches!(commit.console_port, SavedPort::Set(port) if current.console_port != port);
+        if api_changed || console_changed {
+            let api_port = commit.api_port;
+            let console_port = commit.console_port;
+            set_config.update(|c| {
+                if let SavedPort::Set(port) = api_port {
+                    c.port = port;
                 }
-                if console_enable {
-                    if let Ok(valid_console) = parse_port_input(console_raw, FormError::ConsolePort)
-                    {
-                        set_config.update(|c| c.console_port = valid_console);
-                    }
+                if let SavedPort::Set(port) = console_port {
+                    c.console_port = port;
                 }
-                set_settings_error.set(Some(error));
+            });
+        }
+        // Only an empty blur writes the field. Illegal text stays as typed.
+        if restore_empty_api && commit.api_draft != api_raw {
+            if let Some(element) = api_port_ref.get_untracked() {
+                element.set_value(&commit.api_draft);
             }
         }
-    };
-
-    let validate_and_store_api_port = move |value: String| {
-        set_port_input.set(value.clone());
-        sync_ports_and_errors(
-            &value,
-            &console_port_input.get_untracked(),
-            config.get_untracked().console_enable,
-        );
-    };
-
-    let validate_and_store_console_port = move |value: String| {
-        set_console_port_input.set(value.clone());
-        sync_ports_and_errors(
-            &port_input.get_untracked(),
-            &value,
-            config.get_untracked().console_enable,
-        );
+        if restore_empty_console && commit.console_draft != console_raw {
+            if let Some(element) = console_port_ref.get_untracked() {
+                element.set_value(&commit.console_draft);
+            }
+        }
+        commit.error
     };
 
     Effect::new(move |_| {
@@ -328,25 +436,14 @@ pub fn ConfigForm(
             return;
         }
 
-        let validated = match evaluate_settings_ports(
-            &port_input.get(),
-            &console_port_input.get(),
-            current_config.console_enable,
-        ) {
-            Ok(validated) => validated,
-            Err(error) => {
-                set_settings_error.set(Some(error));
-                set_settings_open.set(true);
-                return;
-            }
-        };
-
-        set_config.update(|c| {
-            c.port = validated.api_port;
-            if current_config.console_enable {
-                c.console_port = validated.console_port;
-            }
-        });
+        // Read the live DOM value. A controlled property binding can disagree
+        // with what UI Automation typed, and launch must not start on the
+        // saved default while that text is still illegal.
+        let port_error = apply_port_text(read_api(), read_console(), true, true);
+        if port_error.is_some() {
+            set_settings_open.set(true);
+            return;
+        }
 
         on_launch.run(ev);
     };
@@ -471,14 +568,23 @@ pub fn ConfigForm(
                             <label for="port">{move || i18n.t().api_port}</label>
                             <input
                                 id="port"
+                                node_ref=api_port_ref
                                 type="text"
                                 inputmode="numeric"
                                 dir="ltr"
                                 spellcheck="false"
                                 autocomplete="off"
                                 placeholder="9000"
-                                prop:value=move || port_input.get()
-                                on:input=move |ev| validate_and_store_api_port(event_target_value(&ev))
+                                value=port_input.get_untracked()
+                                on:input=move |_| {
+                                    apply_port_text(read_api(), read_console(), false, false);
+                                }
+                                on:change=move |_| {
+                                    apply_port_text(read_api(), read_console(), false, false);
+                                }
+                                on:blur=move |_| {
+                                    apply_port_text(read_api(), read_console(), true, false);
+                                }
                             />
                         </div>
                     </div>
@@ -491,22 +597,20 @@ pub fn ConfigForm(
                                 let checked = event_target_checked(&ev);
                                 set_config.update(|c| {
                                     c.console_enable = checked;
-                                    if c.console_port.is_none() {
+                                    if checked && c.console_port.is_none() {
                                         c.console_port = Some(DEFAULT_CONSOLE_PORT);
                                     }
                                 });
-                                if checked && console_port_input.get_untracked().trim().is_empty() {
-                                    let current_console_port = config
+                                let api_raw = read_api();
+                                let mut console_raw = read_console();
+                                if checked && console_raw.trim().is_empty() {
+                                    console_raw = config
                                         .get_untracked()
                                         .console_port
-                                        .unwrap_or(DEFAULT_CONSOLE_PORT);
-                                    set_console_port_input.set(current_console_port.to_string());
+                                        .unwrap_or(DEFAULT_CONSOLE_PORT)
+                                        .to_string();
                                 }
-                                sync_ports_and_errors(
-                                    &port_input.get_untracked(),
-                                    &console_port_input.get_untracked(),
-                                    checked,
-                                );
+                                apply_port_text(api_raw, console_raw, false, false);
                             }
                         />
                         <span>{move || i18n.t().console}</span>
@@ -516,14 +620,23 @@ pub fn ConfigForm(
                             <label for="console-port">{move || i18n.t().console_port}</label>
                             <input
                                 id="console-port"
+                                node_ref=console_port_ref
                                 type="text"
                                 inputmode="numeric"
                                 dir="ltr"
                                 spellcheck="false"
                                 autocomplete="off"
                                 placeholder="9001"
-                                prop:value=move || console_port_input.get()
-                                on:input=move |ev| validate_and_store_console_port(event_target_value(&ev))
+                                value=console_port_input.get_untracked()
+                                on:input=move |_| {
+                                    apply_port_text(read_api(), read_console(), false, false);
+                                }
+                                on:change=move |_| {
+                                    apply_port_text(read_api(), read_console(), false, false);
+                                }
+                                on:blur=move |_| {
+                                    apply_port_text(read_api(), read_console(), false, true);
+                                }
                             />
                         </div>
                     </Show>
@@ -607,7 +720,11 @@ pub fn ConfigForm(
 
 #[cfg(test)]
 mod tests {
-    use super::{evaluate_settings_ports, normalize_credential_input, FormError, ValidatedPorts};
+    use super::{
+        commit_typed_ports, evaluate_settings_ports, normalize_credential_input, FormError,
+        PortEdit, SavedPort, ValidatedPorts,
+    };
+    use crate::i18n::ZH;
 
     #[test]
     fn non_numeric_and_out_of_range_ports_are_rejected_without_falling_back() {
@@ -630,6 +747,140 @@ mod tests {
         assert_eq!(
             evaluate_settings_ports("9000", "1e4", true),
             Err(FormError::ConsolePort)
+        );
+    }
+
+    fn sample_edit<'a>(
+        api_raw: &'a str,
+        console_raw: &'a str,
+        restore_empty_api: bool,
+        restore_empty_console: bool,
+    ) -> PortEdit<'a> {
+        PortEdit {
+            api_raw,
+            console_raw,
+            console_enable: true,
+            restore_empty_api,
+            restore_empty_console,
+            saved_api: Some(9000),
+            saved_console: Some(9001),
+        }
+    }
+
+    #[test]
+    fn illegal_port_text_stays_visible_and_selects_the_existing_range_hint() {
+        for sample in ["abc", "9000a", "0", "65536", "99999"] {
+            let api = commit_typed_ports(&sample_edit(sample, "9001", false, false));
+            assert_eq!(api.api_draft, sample, "API field must keep {sample}");
+            assert_eq!(api.console_draft, "9001");
+            assert_eq!(api.error, Some(FormError::ApiPort));
+            assert_eq!(
+                api.api_port,
+                SavedPort::Keep,
+                "illegal API text must not replace the saved port"
+            );
+            let failure = api.error.unwrap().failure(&ZH);
+            assert_eq!(failure.reason, ZH.api_port_invalid);
+            assert_eq!(failure.fix, ZH.fix_port_number);
+            assert_eq!(failure.reason, "API 端口必须是 1 到 65535 之间的数字。");
+            assert_eq!(failure.fix, "请输入 1 到 65535 之间的整数，然后重新启动。");
+
+            let console = commit_typed_ports(&sample_edit("9000", sample, false, false));
+            assert_eq!(
+                console.console_draft, sample,
+                "console field must keep {sample}"
+            );
+            assert_eq!(console.api_draft, "9000");
+            assert_eq!(console.error, Some(FormError::ConsolePort));
+            assert_eq!(console.console_port, SavedPort::Keep);
+            let failure = console.error.unwrap().failure(&ZH);
+            assert_eq!(failure.reason, ZH.console_port_invalid);
+            assert_eq!(failure.fix, ZH.fix_port_number);
+            assert_eq!(failure.reason, "控制台端口必须是 1 到 65535 之间的数字。");
+        }
+    }
+
+    #[test]
+    fn valid_ports_clear_the_hint_and_empty_blur_restores_the_last_valid_port() {
+        let valid = commit_typed_ports(&sample_edit("9000", "9001", false, false));
+        assert_eq!(valid.error, None);
+        assert_eq!(valid.api_draft, "9000");
+        assert_eq!(valid.console_draft, "9001");
+        assert_eq!(valid.api_port, SavedPort::Set(Some(9000)));
+        assert_eq!(valid.console_port, SavedPort::Set(Some(9001)));
+
+        let boundaries = commit_typed_ports(&sample_edit("1", "65535", false, false));
+        assert_eq!(boundaries.error, None);
+        assert_eq!(boundaries.api_port, SavedPort::Set(Some(1)));
+        assert_eq!(boundaries.console_port, SavedPort::Set(Some(65535)));
+
+        let empty = commit_typed_ports(&sample_edit("", "9001", false, false));
+        assert_eq!(empty.api_draft, "");
+        assert_eq!(empty.error, None);
+        assert_eq!(empty.api_port, SavedPort::Keep);
+
+        let restored = commit_typed_ports(&sample_edit("", "9001", true, false));
+        assert_eq!(restored.api_draft, "9000");
+        assert_eq!(restored.error, None);
+        assert_eq!(restored.api_port, SavedPort::Set(Some(9000)));
+
+        let custom = commit_typed_ports(&PortEdit {
+            api_raw: "   ",
+            console_raw: "",
+            console_enable: true,
+            restore_empty_api: true,
+            restore_empty_console: true,
+            saved_api: Some(9005),
+            saved_console: Some(9006),
+        });
+        assert_eq!(custom.api_draft, "9005");
+        assert_eq!(custom.console_draft, "9006");
+        assert_eq!(custom.error, None);
+    }
+
+    #[test]
+    fn launch_is_blocked_while_a_port_field_still_holds_illegal_text() {
+        let src = include_str!("config_form.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        for id in ["port", "console-port"] {
+            let start = src.find(&format!("id=\"{id}\"")).unwrap();
+            let input_start = src[..start].rfind("<input").unwrap();
+            let end = src[start..].find("/>").unwrap() + start + 2;
+            let markup = &src[input_start..end];
+            assert!(
+                markup.contains(r#"type="text""#),
+                "{id} must stay type=text so WebView does not coerce illegal text"
+            );
+            assert!(markup.contains(r#"inputmode="numeric""#));
+            assert!(
+                !markup.contains("prop:value"),
+                "{id} must not bind prop:value; that writes the last valid port back over the typed text"
+            );
+            assert!(markup.contains("on:input"));
+            assert!(markup.contains("on:blur"));
+        }
+
+        let blocked = commit_typed_ports(&sample_edit("65536", "9001", true, true));
+        assert_eq!(blocked.api_draft, "65536");
+        assert_eq!(blocked.error, Some(FormError::ApiPort));
+        assert_eq!(blocked.api_port, SavedPort::Keep);
+
+        let submit = src
+            .split("let handle_submit")
+            .nth(1)
+            .unwrap()
+            .split("let screen")
+            .next()
+            .unwrap();
+        let error_gate = submit
+            .find("port_error.is_some()")
+            .expect("launch must check the port commit");
+        let launch = submit.find("on_launch.run").expect("launch call");
+        assert!(
+            error_gate < launch,
+            "an illegal port must return before RustFS is started"
         );
     }
 
