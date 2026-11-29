@@ -24,8 +24,33 @@ pub(crate) fn is_windows_drive_relative(path: &str) -> bool {
         && !matches!(bytes.get(2), Some(b'\\') | Some(b'/'))
 }
 
-pub(crate) fn validate_data_path(path: &str) -> Result<&str> {
+/// Drops one pair of ASCII quotes wrapped around a pasted data path.
+///
+/// Explorer's "Copy as path" yields `"C:\dir"` or `"C:\dir with spaces"`,
+/// sometimes with spaces before or after the quotes. One matching `"` or `'`
+/// pair is removed so existence checks see the directory. Unmatched quotes
+/// stay. This does not rewrite `..`, relative paths, a leading `-`, or a
+/// trailing `\` or `/`.
+fn strip_surrounding_path_quotes(path: &str) -> &str {
     let trimmed = path.trim();
+    let unquoted = if let Some(inner) = trimmed
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    {
+        inner
+    } else if let Some(inner) = trimmed
+        .strip_prefix('\'')
+        .and_then(|rest| rest.strip_suffix('\''))
+    {
+        inner
+    } else {
+        return trimmed;
+    };
+    unquoted.trim()
+}
+
+pub(crate) fn validate_data_path(path: &str) -> Result<&str> {
+    let trimmed = strip_surrounding_path_quotes(path);
     if trimmed.is_empty() {
         return Err(Error::DataPathRequired);
     }
@@ -659,6 +684,171 @@ mod tests {
         assert!(!is_windows_drive_relative("C:/rustfs-data"));
         assert!(!is_windows_drive_relative(r"\\server\share\data"));
         assert!(!is_windows_drive_relative("/tmp/rustfs-data"));
+    }
+
+    #[test]
+    fn strips_one_pair_of_quotes_around_a_pasted_data_path() {
+        assert_eq!(
+            validate_data_path(r#""C:\Users\kaiwe\AppData\Local\Temp\some-existing-dir""#).unwrap(),
+            r"C:\Users\kaiwe\AppData\Local\Temp\some-existing-dir"
+        );
+        // A path with spaces keeps the closing quote as the wrapper, not as a name.
+        assert_eq!(
+            validate_data_path(r#""C:\Users\kaiwe\My Data""#).unwrap(),
+            r"C:\Users\kaiwe\My Data"
+        );
+        assert_eq!(
+            validate_data_path(r"'C:\Users\kaiwe\My Data'").unwrap(),
+            r"C:\Users\kaiwe\My Data"
+        );
+        // Spaces sit around the quotes, and a trailing separator inside them stays.
+        assert_eq!(
+            validate_data_path("  \"C:\\Users\\kaiwe\\My Data\\\"  ").unwrap(),
+            r"C:\Users\kaiwe\My Data\"
+        );
+        assert_eq!(
+            validate_data_path("\t'C:\\Users\\kaiwe\\My Data'\n").unwrap(),
+            r"C:\Users\kaiwe\My Data"
+        );
+        assert_eq!(
+            validate_data_path(r#""  C:\Users\kaiwe\My Data  ""#).unwrap(),
+            r"C:\Users\kaiwe\My Data"
+        );
+
+        // One pair only. A second pair, an unmatched quote, or a quote in the
+        // middle is left for the existing path rules.
+        assert_eq!(validate_data_path(r#""'C:\data'""#).unwrap(), r"'C:\data'");
+        assert_eq!(
+            validate_data_path(r#""C:\only-open"#).unwrap(),
+            r#""C:\only-open"#
+        );
+        assert_eq!(
+            validate_data_path(r#"C:\only-close""#).unwrap(),
+            r#"C:\only-close""#
+        );
+        assert_eq!(
+            validate_data_path(r#"C:\mid"dle"#).unwrap(),
+            r#"C:\mid"dle"#
+        );
+
+        assert_eq!(validate_data_path("..").unwrap(), "..");
+        assert_eq!(validate_data_path(r#""..""#).unwrap(), "..");
+        assert_eq!(
+            validate_data_path(r"..\relative\data").unwrap(),
+            r"..\relative\data"
+        );
+        assert_eq!(
+            validate_data_path(r#""..\relative\data""#).unwrap(),
+            r"..\relative\data"
+        );
+        assert_eq!(
+            validate_data_path("relative/data").unwrap(),
+            "relative/data"
+        );
+        assert_eq!(validate_data_path(r"C:\data\").unwrap(), r"C:\data\");
+        assert_eq!(validate_data_path(r#""C:\data\""#).unwrap(), r"C:\data\");
+        assert_eq!(validate_data_path("/tmp/data/").unwrap(), "/tmp/data/");
+        assert_eq!(validate_data_path(r#""/tmp/data/""#).unwrap(), "/tmp/data/");
+        assert_eq!(validate_data_path(r"C:\data/").unwrap(), r"C:\data/");
+
+        assert!(matches!(
+            validate_data_path("-data"),
+            Err(Error::InvalidDataPath(_))
+        ));
+        assert!(matches!(
+            validate_data_path("--help"),
+            Err(Error::InvalidDataPath(_))
+        ));
+        assert!(matches!(
+            validate_data_path(r#""-data""#),
+            Err(Error::InvalidDataPath(message)) if message.contains("must not start with '-'")
+        ));
+        assert!(matches!(
+            validate_data_path("\"\""),
+            Err(Error::DataPathRequired)
+        ));
+        assert!(matches!(
+            validate_data_path("''"),
+            Err(Error::DataPathRequired)
+        ));
+        assert!(matches!(
+            validate_data_path("  \"   \"  "),
+            Err(Error::DataPathRequired)
+        ));
+    }
+
+    #[test]
+    fn quoted_existing_directory_is_not_reported_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("some dir");
+        fs::create_dir(&existing).unwrap();
+        let display = existing.display().to_string();
+
+        let quoted_forms = [
+            format!("\"{display}\""),
+            format!("'{display}'"),
+            format!("  \"{display}\"  "),
+            format!("\t'{display}'\n"),
+            format!("\"  {display}  \""),
+            format!("\"{display}/\""),
+        ];
+        for quoted in &quoted_forms {
+            let missing = missing_directories_for_data_path(quoted).unwrap();
+            assert!(
+                missing.is_empty(),
+                "{quoted:?} should not be reported missing, got {missing:?}"
+            );
+            assert_eq!(resolve_data_path(quoted).unwrap(), existing);
+        }
+
+        let config = RustFsConfig {
+            data_path: format!("\"{display}\""),
+            ..RustFsConfig::default()
+        };
+        assert!(check_missing_data_directories(&config).unwrap().is_empty());
+    }
+
+    #[test]
+    fn quoted_missing_directory_is_listed_without_quotes_until_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("new parent");
+        let leaf = parent.join("data");
+        let quoted = format!("\"{}\"", leaf.display());
+
+        let listed = missing_directories_for_data_path(&quoted).unwrap();
+        assert_eq!(listed, vec![parent.clone(), leaf.clone()]);
+        assert!(
+            listed.iter().all(|path| {
+                let text = path.to_string_lossy();
+                !text.contains('"') && !text.contains('\'')
+            }),
+            "listed paths must not keep the paste quotes: {listed:?}"
+        );
+        assert!(
+            !parent.exists(),
+            "checking a quoted path must not create it"
+        );
+
+        let single = format!(" '{}'", leaf.display());
+        let config = RustFsConfig {
+            data_path: single,
+            ..RustFsConfig::default()
+        };
+        assert_eq!(
+            check_missing_data_directories(&config).unwrap(),
+            vec![
+                parent.to_string_lossy().into_owned(),
+                leaf.to_string_lossy().into_owned(),
+            ]
+        );
+        assert!(!parent.exists(), "cancel still creates nothing");
+
+        let created = create_data_directory(&quoted).unwrap();
+        assert_eq!(created, leaf);
+        assert!(leaf.is_dir());
+        assert!(missing_directories_for_data_path(&quoted)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
