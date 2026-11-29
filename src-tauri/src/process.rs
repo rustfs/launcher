@@ -3,7 +3,8 @@ use crate::config::RustFsConfig;
 use crate::error::{Error, Result};
 use crate::network::{format_bind_address, is_port_available};
 use crate::state::{
-    acquire, add_app_log, add_rustfs_log, is_rustfs_process_running, set_rustfs_process, APP_HANDLE,
+    acquire, add_app_log, add_rustfs_log, is_rustfs_process_running, kill_unregistered_child,
+    register_rustfs_process, stop_generation, APP_HANDLE,
 };
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -165,7 +166,7 @@ pub(crate) fn create_data_directory(path: &str) -> Result<PathBuf> {
 
 pub(crate) fn resolve_data_path(path: &str) -> Result<PathBuf> {
     let trimmed = validate_data_path(path)?;
-    let candidate = PathBuf::from(trimmed);
+    let candidate: PathBuf = Path::new(trimmed).components().collect();
     if !candidate.exists() {
         return Err(Error::DataPathNotExist(trimmed.to_string()));
     }
@@ -176,12 +177,18 @@ pub(crate) fn resolve_data_path(path: &str) -> Result<PathBuf> {
 }
 
 pub(crate) fn logs_dir_for_data_path(data_path: &Path) -> PathBuf {
-    match data_path.parent() {
+    let normalized: PathBuf = data_path.components().collect();
+    let target = if normalized.as_os_str().is_empty() {
+        data_path
+    } else {
+        normalized.as_path()
+    };
+    match target.parent() {
         Some(parent) if is_filesystem_root(parent) || parent.as_os_str().is_empty() => {
-            data_path.join("logs")
+            target.join("logs")
         }
         Some(parent) => parent.join("logs"),
-        None => data_path.join("logs"),
+        None => target.join("logs"),
     }
 }
 
@@ -503,6 +510,7 @@ pub fn launch(config: RustFsConfig) -> Result<String> {
     let mut config = config;
     config.data_path = data_path.to_string_lossy().into_owned();
 
+    let expected_stop = stop_generation();
     if is_rustfs_process_running() {
         return Err(Error::AlreadyRunning);
     }
@@ -595,16 +603,31 @@ pub fn launch(config: RustFsConfig) -> Result<String> {
 
     let deadline = Instant::now() + EARLY_EXIT_WAIT;
     while Instant::now() < deadline {
+        if stop_generation() != expected_stop {
+            kill_unregistered_child(&mut child);
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "RustFS launch canceled because stop was requested",
+            )));
+        }
         match child.try_wait() {
             Ok(Some(status)) => {
                 return Err(Error::BinaryFailed(status.to_string()));
             }
             Ok(None) => thread::sleep(Duration::from_millis(50)),
-            Err(err) => return Err(Error::BinaryExecution(err)),
+            Err(err) => {
+                kill_unregistered_child(&mut child);
+                return Err(Error::BinaryExecution(err));
+            }
         }
     }
 
-    set_rustfs_process(child);
+    if !register_rustfs_process(child, expected_stop) {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "RustFS launch canceled because stop was requested",
+        )));
+    }
     Ok(format!("RustFS launched with PID: {pid}"))
 }
 
@@ -845,6 +868,13 @@ mod tests {
         assert_eq!(
             logs_dir_for_data_path(&nested),
             PathBuf::from("/home/user/rustfs/logs")
+        );
+
+        let trailing_dot = PathBuf::from("/home/user/rustfs/data/.");
+        assert_eq!(
+            logs_dir_for_data_path(&trailing_dot),
+            PathBuf::from("/home/user/rustfs/logs"),
+            "trailing '/.' must not place logs inside the S3 data directory"
         );
     }
 
@@ -1143,5 +1173,46 @@ mod tests {
         assert!(is_rustfs_process_running());
         crate::state::terminate_rustfs_process();
         assert!(!is_rustfs_process_running());
+    }
+    #[test]
+    fn stop_during_startup_window_cancels_launch_and_leaves_no_orphan_process() {
+        let _guard = crate::state::lock_process_for_test();
+        crate::state::terminate_rustfs_process();
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        let stub = create_sleep_stub(dir.path());
+        let port = {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            listener.local_addr().unwrap().port()
+        };
+
+        let config = RustFsConfig {
+            binary_path: Some(stub.to_string_lossy().into_owned()),
+            data_path: data_dir.to_string_lossy().into_owned(),
+            host: Some("127.0.0.1".into()),
+            port: Some(port),
+            console_enable: false,
+            ..RustFsConfig::default()
+        };
+
+        let stopper = thread::spawn(|| {
+            // Trigger stop right inside EARLY_EXIT_WAIT (400ms).
+            thread::sleep(Duration::from_millis(120));
+            crate::state::terminate_rustfs_process();
+        });
+
+        let result = launch(config);
+        stopper.join().unwrap();
+
+        assert!(
+            matches!(result, Err(Error::Io(ref err)) if err.kind() == std::io::ErrorKind::Interrupted),
+            "expected launch interrupted by concurrent stop, got: {result:?}"
+        );
+        assert!(
+            !crate::state::is_rustfs_process_running(),
+            "concurrent stop must not leave a running child registered"
+        );
     }
 }

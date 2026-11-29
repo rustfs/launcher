@@ -82,7 +82,9 @@ pub async fn launch_rustfs(config: RustFsConfig) -> Result<CommandResponse> {
 
 #[tauri::command]
 pub async fn stop_rustfs() -> Result<CommandResponse> {
-    state::terminate_rustfs_process();
+    async_runtime::spawn_blocking(state::terminate_rustfs_process)
+        .await
+        .map_err(|err| Error::Io(IoError::other(err.to_string())))?;
     Ok(CommandResponse {
         success: true,
         message: "RustFS process terminated".to_string(),

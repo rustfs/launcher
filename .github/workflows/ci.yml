@@ -67,6 +67,7 @@ jobs:
           cargo test -p rustfs-launcher-ui --locked
           bash scripts/select-rustfs-asset.sh --self-test
           bash scripts/verify-rustfs-checksum.sh --self-test
+          bash scripts/find-extracted-rustfs.sh --self-test
           bash scripts/test-package-macos-artifacts.sh
           bash scripts/test-prepare-macos-rustfs.sh
 
