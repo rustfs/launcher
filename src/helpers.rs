@@ -15,12 +15,31 @@ pub const CONSOLE_UI_PATH: &str = "/rustfs/console/";
 /// Host a browser can open. Wildcards become loopback; the listening address
 /// the user copies keeps the real bind (see `listening_address`).
 pub fn display_host(host: Option<&str>) -> String {
-    match host.map(str::trim).filter(|value| !value.is_empty()) {
-        Some("0.0.0.0") | Some("*") | None => BROWSER_LOOPBACK.to_string(),
-        Some("::") | Some("[::]") => "[::1]".to_string(),
-        Some(host) if host.contains(':') && !host.starts_with('[') => format!("[{host}]"),
-        Some(host) => host.to_string(),
+    let Some(host) = host.map(str::trim).filter(|value| !value.is_empty()) else {
+        return BROWSER_LOOPBACK.to_string();
+    };
+    if matches!(host, "0.0.0.0" | "*") {
+        return BROWSER_LOOPBACK.to_string();
     }
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host);
+    match bare.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) if ip.is_unspecified() => BROWSER_LOOPBACK.to_string(),
+        Ok(IpAddr::V6(ip)) if ip.is_unspecified() => "[::1]".to_string(),
+        _ if host.contains(':') && !host.starts_with('[') => format!("[{host}]"),
+        _ => host.to_string(),
+    }
+}
+
+/// Host passed to backend `get_runtime_status` / `check_tcp_connection`. An
+/// empty host in Settings means loopback (`127.0.0.1`), matching `config.rs`.
+pub fn probe_target_host(host: Option<&str>) -> String {
+    host.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(BROWSER_LOOPBACK)
+        .to_string()
 }
 
 /// A saved empty host is the previous loopback fallback. A fresh install sets
@@ -95,6 +114,8 @@ pub struct ActiveEndpoint {
     pub access_key: String,
     pub secret_key: String,
     pub console_enabled: bool,
+    pub browser_host: String,
+    pub console_port: u16,
     #[allow(dead_code)]
     pub api_url: String,
     pub console_url: String,
@@ -117,6 +138,8 @@ pub fn capture_endpoint(
         access_key: credential_in_use(access_key, DEFAULT_ACCESS_KEY),
         secret_key: credential_in_use(secret_key, DEFAULT_SECRET_KEY),
         console_enabled: console_enable,
+        browser_host: browser_host.clone(),
+        console_port,
         api_url: format!("http://{browser_host}:{port}"),
         console_url: format!("http://{browser_host}:{console_port}{CONSOLE_UI_PATH}"),
         on_lan: endpoint_is_on_lan(host),
@@ -777,6 +800,12 @@ mod tests {
         assert_eq!(display_host(Some("*")), "127.0.0.1");
         assert_eq!(display_host(Some("::")), "[::1]");
         assert_eq!(display_host(Some("[::]")), "[::1]");
+        assert_eq!(display_host(Some("::0")), "[::1]");
+        assert_eq!(display_host(Some("[::0]")), "[::1]");
+        assert_eq!(display_host(Some("0:0:0:0:0:0:0:0")), "[::1]");
+        assert_eq!(super::probe_target_host(None), "127.0.0.1");
+        assert_eq!(super::probe_target_host(Some("  ")), "127.0.0.1");
+        assert_eq!(super::probe_target_host(Some("0.0.0.0")), "0.0.0.0");
         assert_eq!(display_host(Some("2001:db8::1")), "[2001:db8::1]");
         assert_eq!(display_host(Some("[::1]")), "[::1]");
         assert_eq!(display_host(Some("192.168.1.9")), "192.168.1.9");
