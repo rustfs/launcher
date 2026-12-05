@@ -1258,27 +1258,36 @@ mod tests {
     }
 
     #[test]
-    fn header_is_the_official_product_lockup_not_a_retyped_title() {
+    fn header_is_the_official_wordmark_alone() {
         let css = include_str!("../styles.css");
         let app = include_str!("app.rs");
 
         assert!(app.contains("src=\"/public/rustfs-wordmark.svg\""));
         assert!(app.contains("alt=\"RustFS\""));
         assert!(app.contains("class=\"brand-lockup\" dir=\"ltr\""));
-        assert!(app.contains("class=\"lockup-product\" lang=\"en\">\"Launcher\"<"));
-        assert!(app.contains("class=\"lockup-rule\" aria-hidden=\"true\""));
+        assert!(
+            !app.contains("\"Launcher\""),
+            "the navbar does not write the product name beside the wordmark"
+        );
+        assert!(!app.contains("lockup-product"));
+        assert!(!app.contains("lockup-rule"));
         assert!(
             !app.contains("rustfs-stripe.svg"),
-            "the EC 4+2 stripe is a sign-off, not the header lockup"
+            "the EC 4+2 stripe is a sign-off, not part of the header"
         );
         assert!(
             !app.contains(">\"RustFS Launcher\"<"),
             "the wordmark must not be retyped as the logo"
         );
-        assert!(css.contains("--lockup-wordmark-width: 120px"));
+        assert!(
+            !app.contains(">\"RustFS\"<") && !app.contains(">\"RUSTFS\"<"),
+            "the official SVG is the word RustFS"
+        );
+        assert!(css.contains("width: 120px"));
+        assert!(css.contains("120px * 60.6 / 360"));
         assert!(css.contains("flex-wrap: nowrap"));
-        assert!(css.contains("font-family: \"Geist\", sans-serif"));
-        assert!(css.contains("font-weight: 500"));
+        assert!(!css.contains(".lockup-rule"));
+        assert!(!css.contains(".lockup-product"));
         assert!(!css.contains(".stripe-signature"));
     }
 

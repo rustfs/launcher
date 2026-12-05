@@ -198,51 +198,22 @@ button {
   overflow: visible;
 }
 
-/* Product lockup from https://design.rustfs.com/en/logo/ : unmodified wordmark,
-   a 1px rule, then the English product name. H is the wordmark height
-   (viewBox 360 × 60.6). Gaps are ½H. The rule is 4/3 H, matching the logo
-   page specimen (36px wordmark, 18px gaps, 48px rule). Geist Medium capitals
-   match H (packaged Geist sCapHeight 710 / unitsPerEm 1000). */
+/* Official wordmark only. The product-lockup rule belongs with a product
+   name; this header does not add one. Width stays above the 72px minimum. */
 .brand-lockup {
-  --lockup-wordmark-width: 120px;
-  --lockup-h: calc(var(--lockup-wordmark-width) * 60.6 / 360);
   display: flex;
   align-items: center;
   flex: none;
-  flex-wrap: nowrap;
-  gap: calc(var(--lockup-h) / 2);
   margin: 0;
-  min-width: max-content;
-  font-size: inherit;
-  font-weight: inherit;
-  line-height: inherit;
-  letter-spacing: inherit;
+  min-width: 0;
 }
 
 .wordmark {
   display: block;
-  width: var(--lockup-wordmark-width);
-  height: var(--lockup-h);
+  width: 120px;
+  /* viewBox 360 × 60.6, so the mark is not stretched. */
+  height: calc(120px * 60.6 / 360);
   flex: none;
-}
-
-.lockup-rule {
-  flex: none;
-  width: 1px;
-  height: calc(var(--lockup-h) * 4 / 3);
-  background: var(--color-neutral-300);
-}
-
-.lockup-product {
-  flex: none;
-  color: var(--ink);
-  font-family: "Geist", sans-serif;
-  font-size: calc(var(--lockup-h) * 1000 / 710);
-  font-weight: 500;
-  font-stretch: 100%;
-  line-height: 1;
-  letter-spacing: -0.01em;
-  white-space: nowrap;
 }
 
 .header-tools {

@@ -1546,8 +1546,6 @@ pub fn App() -> impl IntoView {
                         width="120"
                         height="20"
                     />
-                    <span class="lockup-rule" aria-hidden="true"></span>
-                    <span class="lockup-product" lang="en">"Launcher"</span>
                 </h1>
                 <p class="visually-hidden" role="status">
                     {move || {
