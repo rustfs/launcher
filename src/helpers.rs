@@ -1257,6 +1257,31 @@ mod tests {
         assert!(!css.contains("linear-gradient(135deg, var(--brand-blue)"));
     }
 
+    #[test]
+    fn header_is_the_official_product_lockup_not_a_retyped_title() {
+        let css = include_str!("../styles.css");
+        let app = include_str!("app.rs");
+
+        assert!(app.contains("src=\"/public/rustfs-wordmark.svg\""));
+        assert!(app.contains("alt=\"RustFS\""));
+        assert!(app.contains("class=\"brand-lockup\" dir=\"ltr\""));
+        assert!(app.contains("class=\"lockup-product\" lang=\"en\">\"Launcher\"<"));
+        assert!(app.contains("class=\"lockup-rule\" aria-hidden=\"true\""));
+        assert!(
+            !app.contains("rustfs-stripe.svg"),
+            "the EC 4+2 stripe is a sign-off, not the header lockup"
+        );
+        assert!(
+            !app.contains(">\"RustFS Launcher\"<"),
+            "the wordmark must not be retyped as the logo"
+        );
+        assert!(css.contains("--lockup-wordmark-width: 120px"));
+        assert!(css.contains("flex-wrap: nowrap"));
+        assert!(css.contains("font-family: \"Geist\", sans-serif"));
+        assert!(css.contains("font-weight: 500"));
+        assert!(!css.contains(".stripe-signature"));
+    }
+
     fn rejects_logs_only_copy(kind: OperationKind, raw: &str) {
         let failure = operation_failure(kind, raw, &EN);
         let combined = format!("{} {}", failure.reason, failure.fix).to_lowercase();

@@ -1538,25 +1538,17 @@ pub fn App() -> impl IntoView {
             <Toast toasts=toasts remove_toast=remove_toast />
 
             <header class="header hero-card">
-                <div class="header-brand">
-                    <div class="brand-lockup">
-                        <img
-                            class="wordmark"
-                            src="/public/rustfs-wordmark.svg"
-                            alt="RustFS"
-                            width="120"
-                            height="20"
-                        />
-                        <img
-                            class="stripe-signature"
-                            src="/public/rustfs-stripe.svg"
-                            alt=""
-                            width="60"
-                            height="8"
-                        />
-                    </div>
-                    <h1>"RustFS Launcher"</h1>
-                </div>
+                <h1 class="brand-lockup" dir="ltr">
+                    <img
+                        class="wordmark"
+                        src="/public/rustfs-wordmark.svg"
+                        alt="RustFS"
+                        width="120"
+                        height="20"
+                    />
+                    <span class="lockup-rule" aria-hidden="true"></span>
+                    <span class="lockup-product" lang="en">"Launcher"</span>
+                </h1>
                 <p class="visually-hidden" role="status">
                     {move || {
                         let t = i18n.t();
