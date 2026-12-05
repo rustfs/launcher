@@ -1257,6 +1257,40 @@ mod tests {
         assert!(!css.contains("linear-gradient(135deg, var(--brand-blue)"));
     }
 
+    #[test]
+    fn header_is_the_official_wordmark_alone() {
+        let css = include_str!("../styles.css");
+        let app = include_str!("app.rs");
+
+        assert!(app.contains("src=\"/public/rustfs-wordmark.svg\""));
+        assert!(app.contains("alt=\"RustFS\""));
+        assert!(app.contains("class=\"brand-lockup\" dir=\"ltr\""));
+        assert!(
+            !app.contains("\"Launcher\""),
+            "the navbar does not write the product name beside the wordmark"
+        );
+        assert!(!app.contains("lockup-product"));
+        assert!(!app.contains("lockup-rule"));
+        assert!(
+            !app.contains("rustfs-stripe.svg"),
+            "the EC 4+2 stripe is a sign-off, not part of the header"
+        );
+        assert!(
+            !app.contains(">\"RustFS Launcher\"<"),
+            "the wordmark must not be retyped as the logo"
+        );
+        assert!(
+            !app.contains(">\"RustFS\"<") && !app.contains(">\"RUSTFS\"<"),
+            "the official SVG is the word RustFS"
+        );
+        assert!(css.contains("width: 120px"));
+        assert!(css.contains("120px * 60.6 / 360"));
+        assert!(css.contains("flex-wrap: nowrap"));
+        assert!(!css.contains(".lockup-rule"));
+        assert!(!css.contains(".lockup-product"));
+        assert!(!css.contains(".stripe-signature"));
+    }
+
     fn rejects_logs_only_copy(kind: OperationKind, raw: &str) {
         let failure = operation_failure(kind, raw, &EN);
         let combined = format!("{} {}", failure.reason, failure.fix).to_lowercase();

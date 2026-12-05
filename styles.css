@@ -187,6 +187,7 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: nowrap;
   gap: 16px;
   min-width: 0;
   padding: 12px 16px;
@@ -197,44 +198,22 @@ button {
   overflow: visible;
 }
 
-.header-brand {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-
+/* Official wordmark only. The product-lockup rule belongs with a product
+   name; this header does not add one. Width stays above the 72px minimum. */
 .brand-lockup {
   display: flex;
   align-items: center;
-  gap: 12px;
   flex: none;
+  margin: 0;
+  min-width: 0;
 }
 
 .wordmark {
   display: block;
   width: 120px;
-  height: auto;
+  /* viewBox 360 × 60.6, so the mark is not stretched. */
+  height: calc(120px * 60.6 / 360);
   flex: none;
-}
-
-.stripe-signature {
-  display: block;
-  width: 60px;
-  height: 8px;
-  flex: none;
-}
-
-.header.hero-card h1 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: 18px;
-  font-weight: 700;
-  font-stretch: 112%;
-  line-height: 1.2;
-  letter-spacing: -0.01em;
-  color: var(--foreground);
 }
 
 .header-tools {
