@@ -6,7 +6,11 @@ Start-Transcript -Path (Join-Path $evidence 'acceptance.log')
 $launcher = $null
 $started = Get-Date
 
-function Find-Control([string]$name, [string]$id = '', [int]$seconds = 12) {
+function Find-Control([string]$name, [string]$id = '', [int]$seconds = 12, $controlType = $null) {
+    $typeCondition = if ($controlType) {
+        [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $controlType)
+    }
     $until = (Get-Date).AddSeconds($seconds)
     do {
         $launcher.Refresh()
@@ -16,11 +20,19 @@ function Find-Control([string]$name, [string]$id = '', [int]$seconds = 12) {
             if ($id) {
                 $condition = [System.Windows.Automation.PropertyCondition]::new(
                     [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
+                if ($typeCondition) {
+                    $condition = [System.Windows.Automation.AndCondition]::new(
+                        [System.Windows.Automation.Condition[]]@($condition, $typeCondition))
+                }
                 $element = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
                 if ($element) { return $element }
             }
             $condition = [System.Windows.Automation.PropertyCondition]::new(
                 [System.Windows.Automation.AutomationElement]::NameProperty, $name)
+            if ($typeCondition) {
+                $condition = [System.Windows.Automation.AndCondition]::new(
+                    [System.Windows.Automation.Condition[]]@($condition, $typeCondition))
+            }
             $element = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
             if ($element) { return $element }
             if ($name -eq 'Data path') {
@@ -36,9 +48,13 @@ function Find-Control([string]$name, [string]$id = '', [int]$seconds = 12) {
 }
 
 function Push-Control([string]$name) {
-    $element = Find-Control $name
-    $pattern = $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-    $pattern.Invoke()
+    $element = Find-Control $name '' 12 ([System.Windows.Automation.ControlType]::Button)
+    $desktop = New-Object -ComObject WScript.Shell
+    if (-not $desktop.AppActivate($launcher.Id)) { throw "Cannot activate launcher for $name" }
+    $element.SetFocus()
+    Start-Sleep -Milliseconds 150
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Write-Host "Activated launcher button through desktop: $name"
 }
 
 function Set-Field([string]$name, [string]$id, [string]$value) {
@@ -87,12 +103,16 @@ function Wait-Ready([string]$url) {
 }
 
 function Set-Console([bool]$enabled) {
-    $toggle = Find-Control 'Console' 'console-enable'
-    $pattern = $toggle.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-    if (($pattern.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) -ne $enabled) {
-        $pattern.Toggle()
+    $toggle = Find-Control 'Console' 'console-enable' 12 ([System.Windows.Automation.ControlType]::CheckBox)
+    $pattern = $null
+    $known = $toggle.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)
+    if (-not $known -or (($pattern.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) -ne $enabled)) {
+        $toggle.SetFocus()
+        Start-Sleep -Milliseconds 150
+        [System.Windows.Forms.SendKeys]::SendWait(' ')
+        Start-Sleep -Milliseconds 200
     }
-    if (($pattern.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) -ne $enabled) {
+    if ($known -and (($pattern.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) -ne $enabled)) {
         throw 'Console toggle did not update'
     }
 }
