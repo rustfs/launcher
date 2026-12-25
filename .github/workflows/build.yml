@@ -2,13 +2,34 @@ name: Windows launcher acceptance
 
 on:
   workflow_dispatch:
+    inputs:
+      sidecar_artifact_id:
+        description: RustFS Windows candidate artifact ID (blank for cross-repository access check)
+        required: false
+        type: string
 
 permissions:
   actions: read
   contents: read
 
 jobs:
+  artifact-access:
+    if: inputs.sidecar_artifact_id == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check access to public RustFS workflow artifacts
+        shell: bash
+        run: |
+          code=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/repos/rustfs/rustfs/actions/artifacts/17816225681/zip)
+          echo "Cross-repository artifact download: HTTP $code"
+          test "$code" = 302
   windows:
+    if: inputs.sidecar_artifact_id != ''
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
