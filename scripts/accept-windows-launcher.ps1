@@ -99,7 +99,13 @@ function Wait-Ready([string]$url) {
         if ((Get-HttpStatus $url) -eq '200') { return }
         Start-Sleep -Milliseconds 300
     } while ((Get-Date) -lt $until)
-    throw "Listener did not become ready: $url"
+    $port = ([Uri]$url).Port
+    $listeners = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
+    $children = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($launcher.Id)"
+    foreach ($child in $children) { Write-Host "Launcher child: $($child.Name) pid=$($child.ProcessId)" }
+    foreach ($listener in $listeners) { Write-Host "Listener: $($listener.LocalAddress) $($listener.LocalPort) pid=$($listener.OwningProcess)" }
+    $status = Get-HttpStatus $url
+    throw "Listener did not become ready: $url HTTP $status"
 }
 
 function Set-Console([bool]$enabled) {
@@ -134,6 +140,54 @@ function Save-Window([string]$name) {
         } finally { $bitmap.Dispose() }
     } catch {
         Write-Warning "Desktop screenshot unavailable: $_"
+    }
+}
+
+function Save-LaunchDiagnostics {
+    try {
+        Save-Window 'launch-result'
+        $logsButton = Find-Control 'View logs' '' 0 ([System.Windows.Automation.ControlType]::Button)
+        if ($logsButton) {
+            Push-Control 'View logs'
+            Save-Window 'launcher-logs'
+        }
+        $diagnosticLogs = @(Get-ChildItem -LiteralPath (Join-Path $work 'logs') -Recurse -File -ErrorAction SilentlyContinue)
+        foreach ($file in ($diagnosticLogs | Sort-Object LastWriteTime -Descending | Select-Object -First 4)) {
+            Get-Content -LiteralPath $file.FullName -Tail 70 |
+                Set-Content -LiteralPath (Join-Path $evidence ("rustfs-" + $file.Name))
+        }
+    } catch { Write-Warning "Cannot save launcher diagnostics: $_" }
+}
+
+function Test-DirectLegacySidecar {
+    if (-not $sidecar -or $sidecar.Count -ne 1) { return }
+    $port = New-Port
+    $address = "127.0.0.1:$port"
+    $control = Join-Path $work 'control-data'
+    $controlLogs = Join-Path $work 'control-logs'
+    New-Item -ItemType Directory -Path $control, $controlLogs -Force | Out-Null
+    $env:RUSTFS_CONSOLE_ENABLE = 'false'
+    $env:RUSTFS_OBS_LOG_DIRECTORY = $controlLogs
+    $env:RUSTFS_ACCESS_KEY = 'rustfsadmin'
+    $env:RUSTFS_SECRET_KEY = 'rustfsadmin'
+    $child = Start-Process -FilePath $sidecar[0].FullName -ArgumentList @('--address', $address, '--', $control) `
+        -RedirectStandardOutput (Join-Path $evidence 'control-stdout.log') `
+        -RedirectStandardError (Join-Path $evidence 'control-stderr.log') -PassThru
+    try {
+        $until = (Get-Date).AddSeconds(25)
+        do {
+            $status = Get-HttpStatus "http://$address/health/ready"
+            $child.Refresh()
+            if ($status -eq '200' -or $child.HasExited) { break }
+            Start-Sleep -Milliseconds 350
+        } while ((Get-Date) -lt $until)
+        Write-Host "Direct native sidecar control: HTTP $status, exited=$($child.HasExited), exit=$($child.ExitCode)"
+    } finally {
+        if (-not $child.HasExited) { $child.Kill() }
+        Get-ChildItem -LiteralPath $controlLogs -File | ForEach-Object {
+            Get-Content -LiteralPath $_.FullName -Tail 70 |
+                Set-Content -LiteralPath (Join-Path $evidence ("control-" + $_.Name))
+        }
     }
 }
 
@@ -240,6 +294,8 @@ try {
     if ($launcher) {
         $launcher.Refresh()
         Write-Host "Launcher process: exited=$($launcher.HasExited); handle=$($launcher.MainWindowHandle)"
+        if (-not $launcher.HasExited) { Save-LaunchDiagnostics }
+        try { Test-DirectLegacySidecar } catch { Write-Warning "Direct sidecar control could not run: $_" }
     }
     Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $started } -ErrorAction SilentlyContinue |
         Where-Object { $_.Message -match 'rustfs-launcher|RustFS Launcher|msedgewebview2' } |
