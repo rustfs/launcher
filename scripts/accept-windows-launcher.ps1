@@ -279,7 +279,8 @@ function Assert-CandidateListeners([int[]]$ports) {
 
 function Get-SignedStatus([string]$url, [string]$outputFile = 'NUL') {
     $status = & curl.exe --noproxy '*' --silent --show-error --output $outputFile --max-time 5 `
-        --write-out '%{http_code}' --aws-sigv4 'aws:amz:us-east-1:s3' --user 'rustfsadmin:rustfsadmin' $url
+        --write-out '%{http_code}' --aws-sigv4 'aws:amz:us-east-1:s3' --user 'rustfsadmin:rustfsadmin' `
+        --header 'x-amz-content-sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' $url
     if ($LASTEXITCODE -ne 0) { throw "Signed local HTTP request failed: $LASTEXITCODE" }
     return $status
 }
