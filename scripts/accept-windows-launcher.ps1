@@ -43,9 +43,23 @@ function Push-Control([string]$name) {
 
 function Set-Field([string]$name, [string]$id, [string]$value) {
     $element = Find-Control $name $id
-    $pattern = $element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-    $pattern.SetValue($value)
-    if ($pattern.Current.Value -ne $value) { throw "UI field did not update: $name" }
+    $desktop = New-Object -ComObject WScript.Shell
+    if (-not $desktop.AppActivate($launcher.Id)) { throw "Cannot activate launcher for $name" }
+    $element.SetFocus()
+    Start-Sleep -Milliseconds 150
+    [System.Windows.Forms.Clipboard]::SetText($value)
+    [System.Windows.Forms.SendKeys]::SendWait('^a')
+    [System.Windows.Forms.SendKeys]::SendWait('^v')
+    $until = (Get-Date).AddSeconds(4)
+    do {
+        $pattern = $element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        if ($pattern.Current.Value -eq $value) {
+            Write-Host "PASS input through launcher desktop: $name"
+            return
+        }
+        Start-Sleep -Milliseconds 120
+    } while ((Get-Date) -lt $until)
+    throw "UI field did not update after native keyboard input: $name"
 }
 
 function New-Port {
@@ -165,7 +179,7 @@ try {
 
     $launcher = Start-Process -FilePath $exes[0].FullName -PassThru
     Write-Host "Launched native process $($launcher.Id); session $($launcher.SessionId); interactive=$([Environment]::UserInteractive)"
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
     $readyWindow = Find-Control 'Data path' 'data-path' 35
     Write-Host "PASS launcher window exposes real WebView2 controls: $($readyWindow.Current.Name)"
     $data = Join-Path $work 'data'
