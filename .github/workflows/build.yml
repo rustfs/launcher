@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       sidecar_artifact_id:
-        description: RustFS Windows candidate artifact ID (blank for cross-repository access check)
-        required: false
+        description: RustFS Windows candidate artifact ID
+        required: true
         type: string
 
 permissions:
@@ -13,39 +13,24 @@ permissions:
   contents: read
 
 jobs:
-  artifact-access:
-    if: inputs.sidecar_artifact_id == ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: Check access to public RustFS workflow artifacts
-        shell: bash
-        run: |
-          code=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
-            --header "Authorization: Bearer $GH_TOKEN" \
-            https://api.github.com/repos/rustfs/rustfs/actions/artifacts/17816225681/zip)
-          echo "Cross-repository artifact download: HTTP $code"
-          test "$code" = 302
   windows:
-    if: inputs.sidecar_artifact_id != ''
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Install and exercise the original Windows package
+      - name: Exercise the original launcher with the candidate sidecar
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
+          SIDECAR_ARTIFACT_ID: ${{ inputs.sidecar_artifact_id }}
         run: powershell -NoProfile -NonInteractive -STA -File scripts/accept-windows-launcher.ps1
       - name: Upload acceptance evidence
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: launcher-windows-acceptance-c88faac
+          name: launcher-windows-acceptance-c88faac-cb7e331c
           path: ${{ runner.temp }}/launcher-acceptance/evidence/
           if-no-files-found: warn
           retention-days: 14

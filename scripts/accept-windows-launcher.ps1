@@ -202,6 +202,105 @@ function Stop-RustFS([int[]]$ports) {
     throw "RustFS still owns listeners after UI Stop: $ports"
 }
 
+function Install-CandidateSidecar([string]$destination) {
+    if ($env:SIDECAR_ARTIFACT_ID -notmatch '^[1-9][0-9]*$') { throw 'RustFS artifact ID must be numeric' }
+    $candidateRunId = 51822829392
+    $candidateSha = 'cb7e331c0c7bf51a11dc5b0f3fc1773cac814f46'
+    $apiRoot = 'https://api.github.com/repos/rustfs/rustfs/actions'
+    $headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
+    $build = Invoke-RestMethod -Headers $headers -Uri "$apiRoot/runs/$candidateRunId"
+    if ($build.head_sha -ne $candidateSha -or $build.path -ne '.github/workflows/build.yml' -or
+        $build.event -ne 'workflow_dispatch' -or $build.conclusion -ne 'success') {
+        throw "Unexpected RustFS candidate workflow identity or result: $($build.id), $($build.head_sha), $($build.conclusion)"
+    }
+    $artifactUrl = "$apiRoot/artifacts/$env:SIDECAR_ARTIFACT_ID"
+    $artifact = Invoke-RestMethod -Headers $headers -Uri $artifactUrl
+    if ($artifact.workflow_run.id -ne $candidateRunId -or $artifact.workflow_run.head_sha -ne $candidateSha -or
+        $artifact.name -notmatch '^rustfs-windows-x86_64-dev-cb7e331[0-9a-f]*$' -or
+        $artifact.expired -or $artifact.digest -notmatch '^sha256:[0-9a-f]{64}$') {
+        throw "Unexpected RustFS Windows artifact: $($artifact.id) $($artifact.name)"
+    }
+    $candidateArchive = Join-Path $work 'candidate-artifact.zip'
+    & curl.exe --silent --show-error --fail --location --retry 2 --max-time 240 `
+        --header "Authorization: Bearer $env:GH_TOKEN" --output $candidateArchive "$artifactUrl/zip"
+    if ($LASTEXITCODE -ne 0) { throw "RustFS candidate download failed: $LASTEXITCODE" }
+    $archiveHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $candidateArchive).Hash
+    if ("sha256:$archiveHash" -ne $artifact.digest) { throw "Unexpected RustFS candidate digest: $archiveHash" }
+
+    $packagePath = Join-Path $work ($artifact.name + '.zip')
+    $outerZip = [IO.Compression.ZipFile]::OpenRead($candidateArchive)
+    try {
+        $entry = $outerZip.GetEntry($artifact.name + '.zip')
+        if (-not $entry) { throw "Missing candidate payload $($artifact.name).zip" }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $packagePath)
+    } finally {
+        $outerZip.Dispose()
+    }
+    $bundledHash = (Get-FileHash -LiteralPath $destination).Hash
+    $packageHash = (Get-FileHash -LiteralPath $packagePath).Hash
+    $innerZip = [IO.Compression.ZipFile]::OpenRead($packagePath)
+    try {
+        $entry = $innerZip.GetEntry('rustfs.exe')
+        if (-not $entry) { throw 'Candidate Windows package has no rustfs.exe' }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destination, $true)
+    } finally {
+        $innerZip.Dispose()
+    }
+    $candidateHash = (Get-FileHash -LiteralPath $destination).Hash
+    if ($candidateHash -eq $bundledHash) { throw 'Windows sidecar bytes did not change' }
+    $version = & $destination --version
+    if ($LASTEXITCODE -ne 0 -or -not $version) { throw 'Candidate sidecar did not report its version' }
+    $serverHelp = & $destination server --help
+    if ($LASTEXITCODE -ne 0 -or -not ($serverHelp -match '(^|\s)--admin-legacy-on-s3(\s|$)')) {
+        throw 'Candidate sidecar does not advertise split-listener capability'
+    }
+    $version | Set-Content -LiteralPath (Join-Path $evidence 'candidate-version.txt')
+    $serverHelp | Set-Content -LiteralPath (Join-Path $evidence 'candidate-server-help.txt')
+    Write-Host "PASS RustFS Windows run $candidateRunId commit $candidateSha artifact $($artifact.id)"
+    Write-Host "Candidate artifact SHA256 $archiveHash, package SHA256 $packageHash, executable SHA256 $candidateHash"
+    Write-Host "Original bundled executable SHA256 $bundledHash; candidate version: $version"
+    return $candidateHash
+}
+
+function Assert-CandidateListeners([int[]]$ports) {
+    foreach ($port in $ports) {
+        $owner = @(Get-NetTCPConnection -LocalPort $port -State Listen)
+        if ($owner.Count -ne 1 -or $owner[0].LocalAddress -ne '127.0.0.1') {
+            throw "Expected one loopback listener on $port"
+        }
+        $process = Get-CimInstance Win32_Process -Filter "ProcessId = $($owner[0].OwningProcess)"
+        if ($process.ParentProcessId -ne $launcher.Id -or $process.ExecutablePath -ne $sidecar[0].FullName -or
+            (Get-FileHash -LiteralPath $process.ExecutablePath).Hash -ne $candidateHash) {
+            throw "Listener on $port does not belong to the verified RustFS sidecar launched by the desktop"
+        }
+        Write-Host "PASS port $port owned by Launcher candidate child PID $($process.ProcessId)"
+    }
+}
+
+function Get-SignedStatus([string]$url, [string]$outputFile = 'NUL') {
+    $status = & curl.exe --noproxy '*' --silent --show-error --output $outputFile --max-time 5 `
+        --write-out '%{http_code}' --aws-sigv4 'aws:amz:us-east-1:s3' --user 'rustfsadmin:rustfsadmin' $url
+    if ($LASTEXITCODE -ne 0) { throw "Signed local HTTP request failed: $LASTEXITCODE" }
+    return $status
+}
+
+function Assert-ListenerRoutes([string]$s3, [string]$admin) {
+    $capabilities = '/rustfs/admin/v5/apiCapabilities'
+    $body = Join-Path $work 'admin-capabilities.json'
+    $adminOnAdmin = Get-SignedStatus "$admin$capabilities" $body
+    $adminOnS3 = Get-SignedStatus "$s3$capabilities"
+    $s3OnS3 = Get-SignedStatus "$s3/"
+    $s3OnAdmin = Get-SignedStatus "$admin/"
+    if ($adminOnAdmin -ne '200' -or $adminOnS3 -ne '404' -or $s3OnS3 -ne '200' -or $s3OnAdmin -ne '404') {
+        throw "Unexpected listener routes: Admin/management=$adminOnAdmin Admin/S3=$adminOnS3 S3/S3=$s3OnS3 S3/management=$s3OnAdmin"
+    }
+    $result = Get-Content -Raw -LiteralPath $body | ConvertFrom-Json
+    if ($result.name -ne 'apiCapabilities' -or $result.apiVersion -ne 'v5' -or -not $result.methods.Count) {
+        throw 'Management response did not advertise enabled v5 methods'
+    }
+    Write-Host 'PASS signed Admin v5 and S3 return 200 on their own listener and 404 on the other listener'
+}
+
 try {
     $run = Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -Uri (
         'https://api.github.com/repos/rustfs/launcher/actions/runs/51816798955')
@@ -214,7 +313,6 @@ try {
         --header "Authorization: Bearer $env:GH_TOKEN" --output $archive `
         'https://api.github.com/repos/rustfs/launcher/actions/artifacts/17861777147/zip'
     if ($LASTEXITCODE -ne 0) { throw "Original artifact download failed: $LASTEXITCODE" }
-    Remove-Item Env:GH_TOKEN
     $archiveHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash
     if ($archiveHash -ne '6498475420c32259036b695f70348682d1cd8c0034a5f5ff136bfcd2945c5688') {
         throw "Unexpected original artifact digest: $archiveHash"
@@ -230,7 +328,11 @@ try {
     } finally {
         $zip.Dispose()
     }
-    Write-Host "Exact artifact archive $archiveHash; NSIS $((Get-FileHash -LiteralPath $setup).Hash)"
+    $setupHash = (Get-FileHash -LiteralPath $setup).Hash
+    if ($setupHash -ne '7d306962d3c6efba2ae4914a6cb95030da97a0725ce6439d2d3883d6b993d740') {
+        throw "Unexpected original NSIS digest: $setupHash"
+    }
+    Write-Host "Exact artifact archive $archiveHash; NSIS $setupHash"
     $install = Join-Path $work 'install'
     if ($install -match '\s') { throw 'Use a temporary NSIS destination without whitespace' }
     $p = Start-Process -FilePath $setup -ArgumentList @('/S', "/D=$install") -PassThru
@@ -251,6 +353,8 @@ try {
     }
     Write-Host "PASS bundled native sidecar reports $sidecarVersion; legacy capability expected"
 
+    $candidateHash = Install-CandidateSidecar $sidecar[0].FullName
+    Remove-Item Env:GH_TOKEN
     $launcher = Start-Process -FilePath $exes[0].FullName -PassThru
     Write-Host "Launched native process $($launcher.Id); session $($launcher.SessionId); interactive=$([Environment]::UserInteractive)"
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
@@ -261,8 +365,11 @@ try {
     Set-Field 'Data path' 'data-path' $data
     $api = New-Port
     do { $management = New-Port } while ($management -eq $api)
-    $apiReady = "http://127.0.0.1:$api/health/ready"
-    $managementHealth = "http://127.0.0.1:$management/rustfs/console/health"
+    $apiUrl = "http://127.0.0.1:$api"
+    $managementUrl = "http://127.0.0.1:$management"
+    $managementStatic = "$managementUrl/rustfs/console/"
+    $apiReady = "$apiUrl/health/ready"
+    $managementReady = "$managementUrl/health/ready"
 
     Push-Control 'Settings'
     Set-Field 'Host' 'host' '127.0.0.1'
@@ -273,23 +380,35 @@ try {
     Push-Control 'Close settings'
     Push-Control 'Launch RustFS'
     Wait-Ready $apiReady
-    if ((Get-HttpStatus $managementHealth) -ne '000' -or (Find-Control 'Open Console' '' 0)) {
-        throw 'Console remained reachable with the UI disabled on the bundled legacy binary'
+    Wait-Ready $managementReady
+    Assert-CandidateListeners @($api, $management)
+    Assert-ListenerRoutes $apiUrl $managementUrl
+    if ((Get-HttpStatus $managementStatic) -ne '404' -or (Find-Control 'Open Console' '' 0)) {
+        throw 'Console stayed available after disabling it in the Launcher'
     }
-    Write-Host 'PASS desktop settings and Launch: S3 ready, legacy management port unused with Console disabled'
+    Write-Host 'PASS Console disabled: signed management remains available, Console page returns 404, and Open Console is hidden'
+    Save-Window 'running-console-disabled'
     Stop-RustFS @($api, $management)
-    Write-Host 'PASS desktop Stop closed the listener'
+    Write-Host 'PASS desktop Stop closed both listeners with Console disabled'
 
     Push-Control 'Settings'
     Set-Console $true
     Push-Control 'Close settings'
     Push-Control 'Launch RustFS'
     Wait-Ready $apiReady
-    Wait-Ready $managementHealth
+    Wait-Ready $managementReady
+    Assert-CandidateListeners @($api, $management)
+    Assert-ListenerRoutes $apiUrl $managementUrl
+    $consolePage = & curl.exe --noproxy '*' --silent --show-error --location --max-time 10 --output NUL `
+        --write-out '%{http_code} %{content_type}' $managementStatic
+    if ($LASTEXITCODE -ne 0 -or $consolePage -notmatch '^200 text/html(?:;|$)') {
+        throw "Management listener did not serve Console HTML: $consolePage"
+    }
     $null = Find-Control 'Open Console'
-    Write-Host 'PASS desktop Launch with Console enabled: both listeners ready and Open Console available'
+    Write-Host 'PASS Console enabled: management serves Console HTML and Open Console is available'
+    Save-Window 'running-console-enabled'
     Stop-RustFS @($api, $management)
-    Write-Host 'PASS Windows native install, desktop controls, and bundled legacy fallback'
+    Write-Host 'PASS desktop Stop closed both listeners with Console enabled'
 } catch {
     if ($launcher) {
         $launcher.Refresh()
