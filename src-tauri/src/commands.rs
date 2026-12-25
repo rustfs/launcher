@@ -20,11 +20,19 @@ pub struct CommandResponse {
 }
 
 #[derive(Debug, Serialize)]
+pub struct LaunchResponse {
+    pub success: bool,
+    pub message: String,
+    pub management_host: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct AppVersionInfo {
     pub launcher_version: String,
     pub rustfs_version: String,
     pub bundled_rustfs_version: Option<String>,
     pub rustfs_managed: bool,
+    pub separate_admin_port: bool,
     pub platform: String,
 }
 
@@ -66,17 +74,18 @@ pub(crate) fn without_caller_binary(mut config: RustFsConfig) -> RustFsConfig {
 }
 
 #[tauri::command]
-pub async fn launch_rustfs(config: RustFsConfig) -> Result<CommandResponse> {
+pub async fn launch_rustfs(config: RustFsConfig) -> Result<LaunchResponse> {
     let config = without_caller_binary(config);
     let handle = async_runtime::spawn_blocking(move || process::launch(config));
-    let message = handle.await.map_err(|err| {
+    let outcome = handle.await.map_err(|err| {
         let io_error = IoError::other(err.to_string());
         Error::Io(io_error)
     })??;
 
-    Ok(CommandResponse {
+    Ok(LaunchResponse {
         success: true,
-        message,
+        message: outcome.message,
+        management_host: outcome.management_host,
     })
 }
 
@@ -93,7 +102,10 @@ pub async fn stop_rustfs() -> Result<CommandResponse> {
 
 #[tauri::command]
 pub async fn validate_config(config: RustFsConfig) -> Result<bool> {
-    process::validate_config_for_launch(&config)?;
+    let config = without_caller_binary(config);
+    async_runtime::spawn_blocking(move || process::validate_config_for_launch(&config))
+        .await
+        .map_err(|err| Error::Io(IoError::other(err.to_string())))??;
     Ok(true)
 }
 
@@ -172,13 +184,19 @@ pub async fn get_runtime_status(host: String, port: u16) -> Result<RuntimeStatus
 }
 
 #[tauri::command]
-pub fn get_app_version_info(app: AppHandle) -> AppVersionInfo {
+pub async fn get_app_version_info(app: AppHandle) -> AppVersionInfo {
     let effective = binaries::effective_version();
+    let separate_admin_port = async_runtime::spawn_blocking(|| {
+        process::selected_binary_has_separate_admin_port().unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false);
     AppVersionInfo {
         launcher_version: app.package_info().version.to_string(),
         rustfs_version: effective.version,
         bundled_rustfs_version: binaries::bundled_version().map(str::to_string),
         rustfs_managed: effective.managed,
+        separate_admin_port,
         platform: platform::current_label(),
     }
 }

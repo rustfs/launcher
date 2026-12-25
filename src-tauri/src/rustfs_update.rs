@@ -1157,6 +1157,10 @@ B34390D7CE5C1797B4A127261FEE1926C2AED1D280E1EC59F149F255902221AF *rustfs-windows
                         println!("rustfs 1.0.0-rc.4");
                         return;
                     }
+                    if std::env::args().skip(1).eq(["server", "--help"].map(String::from)) {
+                        println!("Usage: rustfs server [OPTIONS] <VOLUMES>...");
+                        return;
+                    }
                     std::thread::sleep(std::time::Duration::from_secs(20));
                 }
             "#,

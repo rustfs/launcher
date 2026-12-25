@@ -20,7 +20,7 @@ pub enum Error {
     #[error("Invalid data path: {0}")]
     InvalidDataPath(String),
 
-    #[error("API port and console port must be different")]
+    #[error("API port and management port must be different")]
     PortConflict,
 
     #[error(

@@ -80,18 +80,12 @@ struct ValidatedPorts {
 fn evaluate_settings_ports(
     api_input: &str,
     console_input: &str,
-    console_enable: bool,
+    has_management_listener: bool,
 ) -> Result<ValidatedPorts, FormError> {
     let api_port = parse_port_input(api_input, FormError::ApiPort)?;
-    let console_port = if console_enable {
-        parse_port_input(console_input, FormError::ConsolePort)?
-    } else {
-        parse_port_input(console_input, FormError::ConsolePort)
-            .ok()
-            .flatten()
-    };
+    let console_port = parse_port_input(console_input, FormError::ConsolePort)?;
 
-    if console_enable {
+    if has_management_listener {
         let effective_api = api_port.unwrap_or(DEFAULT_API_PORT);
         let effective_console = console_port.unwrap_or(DEFAULT_CONSOLE_PORT);
         if effective_api == effective_console {
@@ -117,7 +111,7 @@ enum SavedPort {
 struct PortEdit<'a> {
     api_raw: &'a str,
     console_raw: &'a str,
-    console_enable: bool,
+    has_management_listener: bool,
     restore_empty_api: bool,
     restore_empty_console: bool,
     saved_api: Option<u16>,
@@ -171,16 +165,10 @@ fn commit_typed_ports(edit: &PortEdit<'_>) -> PortCommit {
         edit.saved_console,
         DEFAULT_CONSOLE_PORT,
     );
-    let error = evaluate_settings_ports(&api_draft, &console_draft, edit.console_enable).err();
+    let error =
+        evaluate_settings_ports(&api_draft, &console_draft, edit.has_management_listener).err();
     let api_port = saved_port_for_draft(&api_draft, FormError::ApiPort);
-    let console_port = if edit.console_enable {
-        saved_port_for_draft(&console_draft, FormError::ConsolePort)
-    } else {
-        match parse_port_input(&console_draft, FormError::ConsolePort) {
-            Ok(Some(port)) => SavedPort::Set(Some(port)),
-            _ => SavedPort::Keep,
-        }
-    };
+    let console_port = saved_port_for_draft(&console_draft, FormError::ConsolePort);
 
     PortCommit {
         api_draft,
@@ -209,6 +197,7 @@ fn mounted_port_value(node: NodeRef<leptos::html::Input>, fallback: String) -> S
 pub fn ConfigForm(
     #[prop(into)] config: Signal<RustFsConfig>,
     #[prop(into)] set_config: WriteSignal<RustFsConfig>,
+    separate_admin_port: Signal<bool>,
     #[prop(into)] is_running: Signal<bool>,
     #[prop(into)] can_stop: Signal<bool>,
     #[prop(into)] action_busy: Signal<bool>,
@@ -269,7 +258,7 @@ pub fn ConfigForm(
         let commit = commit_typed_ports(&PortEdit {
             api_raw: &api_raw,
             console_raw: &console_raw,
-            console_enable: current.console_enable,
+            has_management_listener: current.console_enable || separate_admin_port.get_untracked(),
             restore_empty_api,
             restore_empty_console,
             saved_api: current.port,
@@ -615,31 +604,29 @@ pub fn ConfigForm(
                         />
                         <span>{move || i18n.t().console}</span>
                     </label>
-                    <Show when=move || config.get().console_enable>
-                        <div class="form-group">
-                            <label for="console-port">{move || i18n.t().console_port}</label>
-                            <input
-                                id="console-port"
-                                node_ref=console_port_ref
-                                type="text"
-                                inputmode="numeric"
-                                dir="ltr"
-                                spellcheck="false"
-                                autocomplete="off"
-                                placeholder="9001"
-                                value=console_port_input.get_untracked()
-                                on:input=move |_| {
-                                    apply_port_text(read_api(), read_console(), false, false);
-                                }
-                                on:change=move |_| {
-                                    apply_port_text(read_api(), read_console(), false, false);
-                                }
-                                on:blur=move |_| {
-                                    apply_port_text(read_api(), read_console(), false, true);
-                                }
-                            />
-                        </div>
-                    </Show>
+                    <div class="form-group">
+                        <label for="console-port">{move || i18n.t().console_port}</label>
+                        <input
+                            id="console-port"
+                            node_ref=console_port_ref
+                            type="text"
+                            inputmode="numeric"
+                            dir="ltr"
+                            spellcheck="false"
+                            autocomplete="off"
+                            placeholder="9001"
+                            value=console_port_input.get_untracked()
+                            on:input=move |_| {
+                                apply_port_text(read_api(), read_console(), false, false);
+                            }
+                            on:change=move |_| {
+                                apply_port_text(read_api(), read_console(), false, false);
+                            }
+                            on:blur=move |_| {
+                                apply_port_text(read_api(), read_console(), false, true);
+                            }
+                        />
+                    </div>
                     {move || {
                         settings_error.get().map(|error| {
                             let failure = error.failure(i18n.t());
@@ -759,7 +746,7 @@ mod tests {
         PortEdit {
             api_raw,
             console_raw,
-            console_enable: true,
+            has_management_listener: true,
             restore_empty_api,
             restore_empty_console,
             saved_api: Some(9000),
@@ -796,7 +783,7 @@ mod tests {
             let failure = console.error.unwrap().failure(&ZH);
             assert_eq!(failure.reason, ZH.console_port_invalid);
             assert_eq!(failure.fix, ZH.fix_port_number);
-            assert_eq!(failure.reason, "控制台端口必须是 1 到 65535 之间的数字。");
+            assert_eq!(failure.reason, "管理端口必须是 1 到 65535 之间的数字。");
         }
     }
 
@@ -827,7 +814,7 @@ mod tests {
         let custom = commit_typed_ports(&PortEdit {
             api_raw: "   ",
             console_raw: "",
-            console_enable: true,
+            has_management_listener: true,
             restore_empty_api: true,
             restore_empty_console: true,
             saved_api: Some(9005),
@@ -885,14 +872,17 @@ mod tests {
     }
 
     #[test]
-    fn toggling_console_preserves_api_port_errors_and_rechecks_port_conflict() {
-        // Disabling console must not clear an invalid API port error.
+    fn valid_port_inputs_are_required_even_without_a_management_listener() {
         assert_eq!(
             evaluate_settings_ports("99999", "9001", false),
             Err(FormError::ApiPort)
         );
+        assert_eq!(
+            evaluate_settings_ports("9000", "1e4", false),
+            Err(FormError::ConsolePort)
+        );
 
-        // API port 9001 is valid while console is off, and immediately conflicts when console turns back on.
+        // A legacy binary with the UI off can reuse the configured management port.
         assert_eq!(
             evaluate_settings_ports("9001", "9001", false),
             Ok(ValidatedPorts {

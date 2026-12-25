@@ -111,6 +111,7 @@ pub fn reachability_note(host: Option<&str>, t: &Strings) -> &'static str {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveEndpoint {
     pub listening_address: String,
+    pub management_address: Option<String>,
     pub access_key: String,
     pub secret_key: String,
     pub console_enabled: bool,
@@ -126,21 +127,23 @@ pub fn capture_endpoint(
     host: Option<&str>,
     port: Option<u16>,
     console_port: Option<u16>,
+    management_host: Option<&str>,
     console_enable: bool,
     access_key: Option<&str>,
     secret_key: Option<&str>,
 ) -> ActiveEndpoint {
     let port = port.unwrap_or(DEFAULT_API_PORT);
     let console_port = console_port.unwrap_or(DEFAULT_CONSOLE_PORT);
-    let browser_host = display_host(host);
+    let browser_host = display_host(management_host);
     ActiveEndpoint {
         listening_address: listening_address(host, port),
+        management_address: management_host.map(|host| listening_address(Some(host), console_port)),
         access_key: credential_in_use(access_key, DEFAULT_ACCESS_KEY),
         secret_key: credential_in_use(secret_key, DEFAULT_SECRET_KEY),
         console_enabled: console_enable,
         browser_host: browser_host.clone(),
         console_port,
-        api_url: format!("http://{browser_host}:{port}"),
+        api_url: format!("http://{}:{port}", display_host(host)),
         console_url: format!("http://{browser_host}:{console_port}{CONSOLE_UI_PATH}"),
         on_lan: endpoint_is_on_lan(host),
     }
@@ -1200,6 +1203,7 @@ mod tests {
             defaults.host.as_deref(),
             defaults.port,
             defaults.console_port,
+            Some("127.0.0.1"),
             defaults.console_enable,
             defaults.access_key.as_deref(),
             defaults.secret_key.as_deref(),

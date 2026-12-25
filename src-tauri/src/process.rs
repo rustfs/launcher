@@ -1,19 +1,23 @@
 use crate::binaries;
 use crate::config::RustFsConfig;
 use crate::error::{Error, Result};
-use crate::network::{format_bind_address, is_port_available};
+use crate::network::{format_bind_address, is_loopback_host, is_port_available};
 use crate::state::{
     acquire, add_app_log, add_rustfs_log, is_rustfs_process_running, kill_unregistered_child,
     register_rustfs_process, stop_generation, APP_HANDLE,
 };
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::Manager;
 
 const EARLY_EXIT_WAIT: Duration = Duration::from_millis(400);
+const SERVER_HELP_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_SERVER_HELP_BYTES: usize = 256 * 1024;
+const ADMIN_LEGACY_OPTION: &str = "--admin-legacy-on-s3";
 
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub(crate) fn is_windows_drive_relative(path: &str) -> bool {
@@ -161,9 +165,7 @@ pub(crate) fn missing_directories_for_data_path(path: &str) -> Result<Vec<PathBu
 /// and never modifies the filesystem.
 pub(crate) fn check_missing_data_directories(config: &RustFsConfig) -> Result<Vec<String>> {
     crate::network::validate_bind_host(config.bind_host()).map_err(Error::InvalidHost)?;
-    if config.console_enable && config.api_port() == config.console_port() {
-        return Err(Error::PortConflict);
-    }
+    validate_port_conflict(config)?;
     let missing = missing_directories_for_data_path(&config.data_path)?;
     Ok(missing
         .into_iter()
@@ -286,7 +288,13 @@ pub(crate) fn validate_config_for_launch(config: &RustFsConfig) -> Result<()> {
     // change the keys.
     crate::network::validate_bind_host(config.bind_host()).map_err(Error::InvalidHost)?;
     resolve_data_path(&config.data_path)?;
-    if config.console_enable && config.api_port() == config.console_port() {
+    validate_port_conflict(config)
+}
+
+fn validate_port_conflict(config: &RustFsConfig) -> Result<()> {
+    if config.api_port() == config.console_port()
+        && (config.console_enable || supports_separate_admin_port(&launch_binary(config)?)?)
+    {
         return Err(Error::PortConflict);
     }
     Ok(())
@@ -367,6 +375,84 @@ fn get_binary_path() -> Result<PathBuf> {
         resource_dir.as_deref(),
         binary_name,
     )
+}
+
+fn launch_binary(config: &RustFsConfig) -> Result<PathBuf> {
+    match &config.binary_path {
+        Some(path) => Ok(PathBuf::from(path)),
+        None => get_binary_path(),
+    }
+}
+
+pub(crate) fn selected_binary_has_separate_admin_port() -> Result<bool> {
+    supports_separate_admin_port(&get_binary_path()?)
+}
+
+fn supports_separate_admin_port(binary_path: &Path) -> Result<bool> {
+    let mut cmd = Command::new(binary_path);
+    cmd.args(["server", "--help"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    apply_no_window(&mut cmd);
+
+    let mut child = cmd.spawn().map_err(Error::BinaryExecution)?;
+    let stdout = child.stdout.take().expect("server help stdout is piped");
+    let (send_help, receive_help) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut output = String::new();
+        let result = stdout
+            .take(MAX_SERVER_HELP_BYTES as u64 + 1)
+            .read_to_string(&mut output)
+            .map(|_| output);
+        let _ = send_help.send(result);
+    });
+    let deadline = Instant::now() + SERVER_HELP_TIMEOUT;
+    let timeout = || {
+        std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "RustFS server --help timed out",
+        )
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(status)) => {
+                return Err(Error::BinaryExecution(std::io::Error::other(format!(
+                    "server --help returned {status}"
+                ))))
+            }
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                kill_unregistered_child(&mut child);
+                return Err(Error::BinaryExecution(timeout()));
+            }
+            Err(error) => {
+                kill_unregistered_child(&mut child);
+                return Err(Error::BinaryExecution(error));
+            }
+        }
+    }
+    let help = receive_help
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|error| {
+            Error::BinaryExecution(match error {
+                RecvTimeoutError::Timeout => timeout(),
+                RecvTimeoutError::Disconnected => {
+                    std::io::Error::other("could not read server help")
+                }
+            })
+        })?
+        .map_err(Error::BinaryExecution)?;
+    if help.len() > MAX_SERVER_HELP_BYTES {
+        return Err(Error::BinaryExecution(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "RustFS server --help output exceeded the size limit",
+        )));
+    }
+    Ok(help
+        .lines()
+        .any(|line| line.split_whitespace().next() == Some(ADMIN_LEGACY_OPTION)))
 }
 
 pub(crate) fn apply_no_window(cmd: &mut Command) {
@@ -473,7 +559,19 @@ pub(crate) struct LaunchPlan {
     pub env: Vec<(String, String)>,
 }
 
-pub(crate) fn build_launch_plan(config: &RustFsConfig, logs_dir: &Path) -> LaunchPlan {
+fn management_host(config: &RustFsConfig, separate_admin_port: bool) -> Option<&str> {
+    let host = config.bind_host();
+    if separate_admin_port && !is_loopback_host(host) {
+        return Some(crate::config::UNSPECIFIED_HOST);
+    }
+    (separate_admin_port || config.console_enable).then_some(host)
+}
+
+pub(crate) fn build_launch_plan(
+    config: &RustFsConfig,
+    logs_dir: &Path,
+    separate_admin_port: bool,
+) -> LaunchPlan {
     let mut args = Vec::new();
     let mut env = vec![
         (
@@ -486,17 +584,24 @@ pub(crate) fn build_launch_plan(config: &RustFsConfig, logs_dir: &Path) -> Launc
         ),
     ];
 
+    if separate_admin_port {
+        args.extend([
+            "server".to_string(),
+            ADMIN_LEGACY_OPTION.to_string(),
+            "false".to_string(),
+        ]);
+    }
+
     let address = format_bind_address(config.bind_host(), config.api_port());
     args.push("--address".to_string());
     args.push(address);
 
     if config.console_enable {
         args.push("--console-enable".to_string());
+    }
+    if let Some(host) = management_host(config, separate_admin_port) {
         args.push("--console-address".to_string());
-        args.push(format_bind_address(
-            config.bind_host(),
-            config.console_port(),
-        ));
+        args.push(format_bind_address(host, config.console_port()));
     }
 
     // Always set both keys. An empty field means the published rustfsadmin
@@ -523,15 +628,24 @@ pub(crate) fn build_launch_plan(config: &RustFsConfig, logs_dir: &Path) -> Launc
     LaunchPlan { args, env }
 }
 
-pub fn launch(config: RustFsConfig) -> Result<String> {
+#[derive(Debug)]
+pub(crate) struct LaunchOutcome {
+    pub message: String,
+    pub management_host: Option<String>,
+}
+
+pub(crate) fn launch(config: RustFsConfig) -> Result<LaunchOutcome> {
     add_app_log("Launch command received".to_string());
     add_app_log(format!(
         "Config: data_path={}, port={:?}, host={:?}",
         config.data_path, config.port, config.host
     ));
 
-    validate_config_for_launch(&config)?;
+    crate::network::validate_bind_host(config.bind_host()).map_err(Error::InvalidHost)?;
     let data_path = resolve_data_path(&config.data_path)?;
+    if config.console_enable && config.api_port() == config.console_port() {
+        return Err(Error::PortConflict);
+    }
     let mut config = config;
     config.data_path = data_path.to_string_lossy().into_owned();
 
@@ -546,15 +660,18 @@ pub fn launch(config: RustFsConfig) -> Result<String> {
     if !is_port_available(config.bind_host(), api_port) {
         return Err(Error::PortInUse(api_port));
     }
-    if config.console_enable && !is_port_available(config.bind_host(), console_port) {
-        return Err(Error::PortInUse(console_port));
-    }
-
-    let binary_path = match &config.binary_path {
-        Some(path) => PathBuf::from(path),
-        None => get_binary_path()?,
-    };
+    let binary_path = launch_binary(&config)?;
     ensure_executable(&binary_path)?;
+    let separate_admin_port = supports_separate_admin_port(&binary_path)?;
+    let management_host = management_host(&config, separate_admin_port);
+    if let Some(host) = management_host {
+        if api_port == console_port {
+            return Err(Error::PortConflict);
+        }
+        if !is_port_available(host, console_port) {
+            return Err(Error::PortInUse(console_port));
+        }
+    }
 
     let logs_dir = logs_dir_for_data_path(&data_path);
     add_app_log(format!(
@@ -571,7 +688,7 @@ pub fn launch(config: RustFsConfig) -> Result<String> {
         ))
     })?;
 
-    let plan = build_launch_plan(&config, &logs_dir);
+    let plan = build_launch_plan(&config, &logs_dir, separate_admin_port);
     let mut cmd = Command::new(&binary_path);
     for (key, value) in &plan.env {
         cmd.env(key, value);
@@ -653,7 +770,10 @@ pub fn launch(config: RustFsConfig) -> Result<String> {
             "RustFS launch canceled because stop was requested",
         )));
     }
-    Ok(format!("RustFS launched with PID: {pid}"))
+    Ok(LaunchOutcome {
+        message: format!("RustFS launched with PID: {pid}"),
+        management_host: management_host.map(str::to_string),
+    })
 }
 
 #[cfg(test)]
@@ -1000,7 +1120,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("new-parent").join("rustfs-data");
-        let stub = create_sleep_stub(dir.path());
+        let stub = create_sleep_stub(dir.path(), false);
         let port = {
             let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
             listener.local_addr().unwrap().port()
@@ -1173,7 +1293,7 @@ mod tests {
             console_enable: true,
             ..RustFsConfig::default()
         };
-        let plan = build_launch_plan(&config, Path::new("/tmp/logs"));
+        let plan = build_launch_plan(&config, Path::new("/tmp/logs"), false);
 
         assert!(plan.args.iter().any(|arg| arg == "--"));
         assert!(plan.args.contains(&"/tmp/data".to_string()));
@@ -1201,7 +1321,7 @@ mod tests {
             console_enable: false,
             ..RustFsConfig::default()
         };
-        let plan = build_launch_plan(&config, Path::new("/tmp/logs"));
+        let plan = build_launch_plan(&config, Path::new("/tmp/logs"), false);
 
         assert!(!plan.args.iter().any(|arg| arg == "--console-enable"));
         assert!(!plan.args.iter().any(|arg| arg == "--console-address"));
@@ -1212,6 +1332,34 @@ mod tests {
     }
 
     #[test]
+    fn modern_binary_binds_management_with_console_off() {
+        let mut config = RustFsConfig {
+            data_path: "/tmp/data".into(),
+            console_port: Some(9123),
+            console_enable: false,
+            ..RustFsConfig::default()
+        };
+        let plan = build_launch_plan(&config, Path::new("/tmp/logs"), true);
+        assert_eq!(plan.args[..3], ["server", ADMIN_LEGACY_OPTION, "false"]);
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|args| args == ["--address", "0.0.0.0:9000"]));
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|args| args == ["--console-address", "127.0.0.1:9123"]));
+        assert!(!plan.args.iter().any(|arg| arg == "--console-enable"));
+
+        config.host = Some("[::1]".into());
+        let plan = build_launch_plan(&config, Path::new("/tmp/logs"), true);
+        assert!(plan
+            .args
+            .windows(2)
+            .any(|args| args == ["--console-address", "[::1]:9123"]));
+    }
+
+    #[test]
     fn empty_credentials_are_published_explicitly() {
         let config = RustFsConfig {
             data_path: "/tmp/data".into(),
@@ -1219,7 +1367,7 @@ mod tests {
             secret_key: Some("  ".into()),
             ..RustFsConfig::default()
         };
-        let plan = build_launch_plan(&config, Path::new("/tmp/logs"));
+        let plan = build_launch_plan(&config, Path::new("/tmp/logs"), false);
 
         assert!(plan
             .env
@@ -1316,15 +1464,30 @@ mod tests {
         assert!(matches!(launch(conflict), Err(Error::PortConflict)));
     }
 
-    fn create_sleep_stub(dir: &Path) -> PathBuf {
+    fn create_sleep_stub(dir: &Path, separate_admin_port: bool) -> PathBuf {
         let src = dir.join("stub.rs");
         fs::write(
             &src,
-            "fn main() { std::thread::sleep(std::time::Duration::from_secs(20)); }",
+            r#"
+                fn main() {
+                    let args: Vec<_> = std::env::args().skip(1).collect();
+                    if args == ["server", "--help"] {
+                        if cfg!(separate_admin_port) {
+                            println!("      --admin-legacy-on-s3 <ADMIN_LEGACY_ON_S3>");
+                        }
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(20));
+                }
+            "#,
         )
         .unwrap();
         let exe = dir.join(format!("stub{}", std::env::consts::EXE_SUFFIX));
-        let status = Command::new("rustc")
+        let mut command = Command::new("rustc");
+        if separate_admin_port {
+            command.args(["--cfg", "separate_admin_port"]);
+        }
+        let status = command
             .arg(&src)
             .arg("-o")
             .arg(&exe)
@@ -1338,6 +1501,35 @@ mod tests {
     }
 
     #[test]
+    fn modern_binary_rejects_conflicting_or_occupied_management_port_with_ui_off() {
+        let _guard = crate::state::lock_process_for_test();
+        let dir = tempfile::tempdir().unwrap();
+        let stub = create_sleep_stub(dir.path(), true);
+        let api = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let management = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let api_port = api.local_addr().unwrap().port();
+        let management_port = management.local_addr().unwrap().port();
+        drop(api);
+
+        let mut config = RustFsConfig {
+            binary_path: Some(stub.to_string_lossy().into_owned()),
+            data_path: dir.path().to_string_lossy().into_owned(),
+            port: Some(api_port),
+            console_port: Some(api_port),
+            console_enable: false,
+            ..RustFsConfig::default()
+        };
+        assert!(matches!(
+            check_missing_data_directories(&config),
+            Err(Error::PortConflict)
+        ));
+        assert!(matches!(launch(config.clone()), Err(Error::PortConflict)));
+
+        config.console_port = Some(management_port);
+        assert!(matches!(launch(config), Err(Error::PortInUse(port)) if port == management_port));
+    }
+
+    #[test]
     fn launch_and_terminate_stub_binary() {
         let _guard = crate::state::lock_process_for_test();
         crate::state::terminate_rustfs_process();
@@ -1345,7 +1537,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("data");
         fs::create_dir(&data_dir).unwrap();
-        let stub = create_sleep_stub(dir.path());
+        let stub = create_sleep_stub(dir.path(), false);
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -1354,6 +1546,7 @@ mod tests {
             binary_path: Some(stub.to_string_lossy().into_owned()),
             data_path: data_dir.to_string_lossy().into_owned(),
             port: Some(port),
+            console_port: Some(port),
             console_enable: false,
             host: Some("127.0.0.1".into()),
             ..RustFsConfig::default()
@@ -1372,7 +1565,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("data");
         fs::create_dir_all(&data_dir).unwrap();
-        let stub = create_sleep_stub(dir.path());
+        let stub = create_sleep_stub(dir.path(), false);
         let port = {
             let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
             listener.local_addr().unwrap().port()

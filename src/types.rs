@@ -56,6 +56,13 @@ pub struct CommandResponse {
     pub message: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct LaunchResponse {
+    pub success: bool,
+    pub message: String,
+    pub management_host: Option<String>,
+}
+
 #[derive(Debug, Deserialize, Clone, PartialEq)]
 pub struct AppVersionInfo {
     pub launcher_version: String,
@@ -65,6 +72,7 @@ pub struct AppVersionInfo {
     pub bundled_rustfs_version: Option<String>,
     /// True when a user-installed RustFS binary takes precedence over the bundle.
     pub rustfs_managed: bool,
+    pub separate_admin_port: bool,
     pub platform: String,
 }
 

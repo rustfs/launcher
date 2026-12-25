@@ -3,7 +3,7 @@ use crate::components::language_menu::LanguageMenu;
 use crate::components::log_viewer::LogViewer;
 use crate::components::toast::{Toast, ToastMessage, ToastType};
 use crate::helpers::{
-    capture_endpoint, control_class, dismiss_toast_message, display_host, first_screen_state,
+    capture_endpoint, control_class, dismiss_toast_message, endpoint_is_on_lan, first_screen_state,
     launch_preflight_decision, logs_open_by_default, operation_failure, path_wrap_runs,
     probe_target_host, progress_percent, push_toast_message, reachability_note,
     rustfs_idle_message, settings_control_class, should_open_console_after_launch,
@@ -12,8 +12,8 @@ use crate::helpers::{
 };
 use crate::i18n::provide_i18n;
 use crate::types::{
-    AppVersionInfo, CommandResponse, LogEntry, LogType, RuntimeStatus, RustFsConfig,
-    RustFsUpdateInfo, UpdateInfo, APP_LOG_CAPACITY, DEFAULT_API_PORT, DEFAULT_CONSOLE_PORT,
+    AppVersionInfo, CommandResponse, LaunchResponse, LogEntry, LogType, RuntimeStatus,
+    RustFsConfig, RustFsUpdateInfo, UpdateInfo, APP_LOG_CAPACITY, DEFAULT_API_PORT,
     RUSTFS_LOG_CAPACITY,
 };
 use leptos::ev::SubmitEvent;
@@ -388,6 +388,9 @@ pub fn App() -> impl IntoView {
     let (can_stop, set_can_stop) = signal(false);
     let (action_busy, set_action_busy) = signal(false);
     let (version_info, set_version_info) = signal(None::<AppVersionInfo>);
+    let separate_admin_port = Signal::derive(move || {
+        version_info.with(|info| info.as_ref().is_some_and(|info| info.separate_admin_port))
+    });
     let (update_info, set_update_info) = signal(None::<UpdateInfo>);
     let (rustfs_update_info, set_rustfs_update_info) = signal(None::<RustFsUpdateInfo>);
     let (is_checking_update, set_is_checking_update) = signal(false);
@@ -640,11 +643,23 @@ pub fn App() -> impl IntoView {
     });
     Effect::new(move |_| {
         if can_stop.get() && session.get().is_none() {
+            let Some(version) = version_info.get() else {
+                return;
+            };
             let current = config.get();
+            let host = current.host.as_deref();
+            let management_host = if version.separate_admin_port && endpoint_is_on_lan(host) {
+                Some("127.0.0.1")
+            } else if version.separate_admin_port || current.console_enable {
+                Some(host.unwrap_or("127.0.0.1"))
+            } else {
+                None
+            };
             set_session.set(Some(capture_endpoint(
-                current.host.as_deref(),
+                host,
                 current.port,
                 current.console_port,
+                management_host,
                 current.console_enable,
                 current.access_key.as_deref(),
                 current.secret_key.as_deref(),
@@ -919,15 +934,6 @@ pub fn App() -> impl IntoView {
                 }
             }
 
-            let launched = capture_endpoint(
-                current_config.host.as_deref(),
-                current_config.port,
-                current_config.console_port,
-                current_config.console_enable,
-                current_config.access_key.as_deref(),
-                current_config.secret_key.as_deref(),
-            );
-
             leptos::logging::log!(
                 "Starting RustFS with config: data_path={}, port={:?}, host={:?}",
                 current_config.data_path,
@@ -974,8 +980,12 @@ pub fn App() -> impl IntoView {
                         APP_LOG_CAPACITY,
                     );
 
-                    match serde_wasm_bindgen::from_value::<CommandResponse>(result_value) {
-                        Ok(CommandResponse { success, message }) => {
+                    match serde_wasm_bindgen::from_value::<LaunchResponse>(result_value) {
+                        Ok(LaunchResponse {
+                            success,
+                            message,
+                            management_host,
+                        }) => {
                             let now = js_sys::Date::new_0().to_locale_time_string("en-US");
                             push_log(
                                 set_app_logs,
@@ -984,6 +994,15 @@ pub fn App() -> impl IntoView {
                             );
 
                             if success {
+                                let launched = capture_endpoint(
+                                    current_config.host.as_deref(),
+                                    current_config.port,
+                                    current_config.console_port,
+                                    management_host.as_deref(),
+                                    current_config.console_enable,
+                                    current_config.access_key.as_deref(),
+                                    current_config.secret_key.as_deref(),
+                                );
                                 set_is_running.set(true);
                                 set_can_stop.set(true);
                                 // Once per successful launch. Status polls and
@@ -1462,20 +1481,12 @@ pub fn App() -> impl IntoView {
     };
 
     let open_console = move |_| {
-        let url = session
+        if let Some(endpoint) = session
             .get_untracked()
-            .map(|endpoint| endpoint.console_url)
-            .unwrap_or_else(|| {
-                let current = config.get_untracked();
-                let host = display_host(current.host.as_deref());
-                format!(
-                    "http://{}:{}{}",
-                    host,
-                    current.console_port.unwrap_or(DEFAULT_CONSOLE_PORT),
-                    crate::helpers::CONSOLE_UI_PATH
-                )
-            });
-        open_service_url(url);
+            .filter(|endpoint| endpoint.console_enabled)
+        {
+            open_service_url(endpoint.console_url);
+        }
     };
 
     let copy_failed = move || {
@@ -1593,6 +1604,7 @@ pub fn App() -> impl IntoView {
                         <ConfigForm
                             config=config
                             set_config=set_config
+                            separate_admin_port=separate_admin_port
                             is_running=is_running
                             can_stop=can_stop
                             action_busy=action_busy
@@ -1748,6 +1760,7 @@ pub fn App() -> impl IntoView {
                             >
                                 {move || session.get().map(|endpoint| {
                                     let address = endpoint.listening_address.clone();
+                                    let management_address = endpoint.management_address;
                                     let access = endpoint.access_key.clone();
                                     let secret = endpoint.secret_key.clone();
                                     let console_enabled = endpoint.console_enabled;
@@ -1766,15 +1779,22 @@ pub fn App() -> impl IntoView {
                                         <div class="copy-row">
                                             <span class="copy-label">{move || i18n.t().listening}</span>
                                             <code class="copy-value" dir="ltr">{address}</code>
-                                            <button
-                                                type="button"
-                                                class=control_class(ControlWeight::Outline)
-                                                disabled=!console_enabled
-                                                on:click=open_console
-                                            >
-                                                {move || i18n.t().open_in_browser}
-                                            </button>
+                                            <Show when=move || console_enabled>
+                                                <button
+                                                    type="button"
+                                                    class=control_class(ControlWeight::Outline)
+                                                    on:click=open_console
+                                                >
+                                                    {move || i18n.t().open_in_browser}
+                                                </button>
+                                            </Show>
                                         </div>
+                                        {management_address.map(|address| view! {
+                                            <div class="copy-row">
+                                                <span class="copy-label">{move || i18n.t().console_port}</span>
+                                                <code class="copy-value" dir="ltr">{address}</code>
+                                            </div>
+                                        })}
                                         <div class="copy-row">
                                             <span class="copy-label">{move || i18n.t().access_key}</span>
                                             <code class="copy-value" dir="ltr">{access}</code>
@@ -1804,16 +1824,12 @@ pub fn App() -> impl IntoView {
 
                         <Show when=move || screen().show_secondary_actions>
                             <div class="secondary-actions">
-                                <Show when=move || screen().show_open_console>
+                                <Show when=move || screen().show_open_console
+                                    && session.with(|endpoint| endpoint.as_ref().is_some_and(|endpoint| endpoint.console_enabled))
+                                >
                                     <button
                                         type="button"
                                         class=control_class(ControlWeight::Outline)
-                                        disabled=move || {
-                                            session
-                                                .get()
-                                                .map(|endpoint| !endpoint.console_enabled)
-                                                .unwrap_or(true)
-                                        }
                                         on:click=open_console
                                     >
                                         {move || i18n.t().open_console}
