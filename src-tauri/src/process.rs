@@ -473,6 +473,15 @@ pub(crate) struct LaunchPlan {
     pub env: Vec<(String, String)>,
 }
 
+fn management_port(config: &RustFsConfig) -> u16 {
+    let port = config.console_port();
+    if !config.console_enable && port == config.api_port() {
+        // The port field is hidden in headless mode. Keep existing profiles usable.
+        return if port == 9001 { 9002 } else { 9001 };
+    }
+    port
+}
+
 pub(crate) fn build_launch_plan(config: &RustFsConfig, logs_dir: &Path) -> LaunchPlan {
     let mut args = Vec::new();
     let mut env = vec![
@@ -480,6 +489,7 @@ pub(crate) fn build_launch_plan(config: &RustFsConfig, logs_dir: &Path) -> Launc
             "RUSTFS_OBS_LOG_DIRECTORY".to_string(),
             logs_dir.to_string_lossy().into_owned(),
         ),
+        ("RUSTFS_ADMIN_LEGACY_ON_S3".to_string(), "false".to_string()),
         (
             "RUSTFS_CONSOLE_ENABLE".to_string(),
             config.console_enable.to_string(),
@@ -491,11 +501,29 @@ pub(crate) fn build_launch_plan(config: &RustFsConfig, logs_dir: &Path) -> Launc
     args.push(address);
 
     if config.console_enable {
+        let browser_host = crate::network::probe_host(config.bind_host());
+        let data = format!(
+            "http://{}",
+            format_bind_address(browser_host, config.api_port())
+        );
+        let origin = format!(
+            "http://{}",
+            format_bind_address(browser_host, config.console_port())
+        );
+        env.push(("RUSTFS_CONSOLE_S3_ENDPOINT".to_string(), data.clone()));
+        env.push(("RUSTFS_CONSOLE_STS_ENDPOINT".to_string(), data));
+        env.push(("RUSTFS_CORS_ALLOWED_ORIGINS".to_string(), origin));
         args.push("--console-enable".to_string());
         args.push("--console-address".to_string());
         args.push(format_bind_address(
             config.bind_host(),
             config.console_port(),
+        ));
+    } else {
+        // Disabling the UI must not expose the management listener to the LAN.
+        env.push((
+            "RUSTFS_CONSOLE_ADDRESS".to_string(),
+            format_bind_address("127.0.0.1", management_port(config)),
         ));
     }
 
@@ -541,12 +569,17 @@ pub fn launch(config: RustFsConfig) -> Result<String> {
     }
 
     let api_port = config.api_port();
-    let console_port = config.console_port();
+    let console_port = management_port(&config);
 
     if !is_port_available(config.bind_host(), api_port) {
         return Err(Error::PortInUse(api_port));
     }
-    if config.console_enable && !is_port_available(config.bind_host(), console_port) {
+    let management_host = if config.console_enable {
+        config.bind_host()
+    } else {
+        "127.0.0.1"
+    };
+    if !is_port_available(management_host, console_port) {
         return Err(Error::PortInUse(console_port));
     }
 
@@ -1191,7 +1224,44 @@ mod tests {
         assert!(plan
             .env
             .iter()
+            .any(|(key, value)| key == "RUSTFS_ADMIN_LEGACY_ON_S3" && value == "false"));
+        assert!(plan
+            .env
+            .iter()
             .any(|(key, value)| key == "RUSTFS_CONSOLE_ENABLE" && value == "true"));
+    }
+
+    #[test]
+    fn browser_endpoints_use_the_display_host_and_actual_ports() {
+        for (host, display) in [
+            ("0.0.0.0", "127.0.0.1"),
+            ("::", "[::1]"),
+            ("192.0.2.1", "192.0.2.1"),
+        ] {
+            let mut config = RustFsConfig {
+                host: Some(host.into()),
+                port: Some(9010),
+                console_port: Some(9011),
+                console_enable: true,
+                ..RustFsConfig::default()
+            };
+            let env = build_launch_plan(&config, Path::new("/tmp/logs")).env;
+            for key in ["RUSTFS_CONSOLE_S3_ENDPOINT", "RUSTFS_CONSOLE_STS_ENDPOINT"] {
+                assert!(env.contains(&(key.into(), format!("http://{display}:9010"))));
+            }
+            assert!(env.contains(&(
+                "RUSTFS_CORS_ALLOWED_ORIGINS".into(),
+                format!("http://{display}:9011")
+            )));
+            config.console_enable = false;
+            assert!(
+                !build_launch_plan(&config, Path::new("/tmp/logs"))
+                    .env
+                    .iter()
+                    .any(|(key, _)| key.ends_with("_ENDPOINT")
+                        || key == "RUSTFS_CORS_ALLOWED_ORIGINS")
+            );
+        }
     }
 
     #[test]
@@ -1199,12 +1269,21 @@ mod tests {
         let config = RustFsConfig {
             data_path: "/tmp/data".into(),
             console_enable: false,
+            console_port: Some(9123),
             ..RustFsConfig::default()
         };
         let plan = build_launch_plan(&config, Path::new("/tmp/logs"));
 
         assert!(!plan.args.iter().any(|arg| arg == "--console-enable"));
         assert!(!plan.args.iter().any(|arg| arg == "--console-address"));
+        assert!(plan
+            .env
+            .iter()
+            .any(|(key, value)| key == "RUSTFS_ADMIN_LEGACY_ON_S3" && value == "false"));
+        assert!(plan
+            .env
+            .iter()
+            .any(|(key, value)| key == "RUSTFS_CONSOLE_ADDRESS" && value == "127.0.0.1:9123"));
         assert!(plan
             .env
             .iter()
@@ -1313,7 +1392,23 @@ mod tests {
             console_enable: true,
             ..RustFsConfig::default()
         };
+        let headless = RustFsConfig {
+            console_enable: false,
+            ..conflict.clone()
+        };
         assert!(matches!(launch(conflict), Err(Error::PortConflict)));
+        assert!(validate_config_for_launch(&headless).is_ok());
+        assert_eq!(management_port(&headless), 9001);
+        let headless = RustFsConfig {
+            port: Some(9001),
+            console_port: Some(9001),
+            ..headless
+        };
+        let plan = build_launch_plan(&headless, Path::new("/tmp/logs"));
+        assert!(plan
+            .env
+            .iter()
+            .any(|(key, value)| key == "RUSTFS_CONSOLE_ADDRESS" && value == "127.0.0.1:9002"));
     }
 
     fn create_sleep_stub(dir: &Path) -> PathBuf {
